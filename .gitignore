@@ -1,0 +1,5 @@
+build/
+reference/
+debug.keystore
+*.apk
+*.idsig
