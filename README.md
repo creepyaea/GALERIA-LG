@@ -3,6 +3,90 @@
 Recreación desde cero, con código Java original, de la Galería LG de la era
 Android 5 (LG Leon), adaptada a **Android 16 (API 36)**, mínimo **Android 13
 (API 33)**. Paquete `com.creepyaea.lggallery`.
+La **v32** cambia solo las letras de los álbumes a pedido de Tadeo:
+nombre y conteo en cada mosaico de álbum van en **azul rey**
+(`#2E5BFF`) **sin contorno** (antes blanco con contorno blanco, se
+veía muy blanco), con el degradado inferior del mosaico más fuerte
+para leerse sobre portadas oscuras. El resto queda como v31: negro
+con contorno blanco muy delgado en general y rojo solo en recuadros
+blancos/diálogos. Aplica también a los mosaicos de «Seleccione el
+destino» y de álbumes preferidos, que usan el mismo mosaico.
+La **v31** agrega el gesto de cajón siguiendo el dedo y cambia el
+color de la letra: deslizar a la derecha desde el borde izquierdo
+abre el menú lateral siguiendo el dedo (soltar pasado ~30% lo deja
+abierto; antes regresa) y deslizar a la izquierda con el cajón
+abierto lo cierra igual; toque dentro/fondo y retroceso siguen
+cerrando, y el scroll vertical, el pellizco y los toques en álbumes
+no se interceptan (solo gestos horizontales claros; visor excluido).
+La letra Olde English crece un poco más y ahora es **negra** en
+general con contorno blanco muy delgado para leerse sobre fotos,
+barra pizarra, verde del cajón y amarillo de Ajustes; el **rojo**
+queda solo dentro de recuadros blancos (menús ⋮/presión larga,
+diálogos de Ajustes/Detalles/Nuevo álbum/Renombrar y errores).
+La **v30** corrige el cierre al mover elementos de Download a otras
+carpetas (nombre seguro ante DISPLAY_NAME nulo y mover/copiar blindado:
+cualquier fallo sale en diálogo en español con la excepción exacta,
+nunca cierra la app), pone contorno **blanco muy delgado** a la letra
+roja, el menú lateral en **verde medio** (`#1E7A4F`, menos oscuro) que
+se cierra tocando dentro o deslizando a la izquierda, y Ajustes en
+**amarillo oscuro** completo (`#D9A400`).
+La **v28** afina la letra a pedido de Tadeo: el contorno verde de
+v27 se veía muy grueso, así que ahora el texto sigue **rojo** pero
+con contorno **negro muy delgado** (`OutlineTextView` trazo de
+~1/14 del tamaño de letra, antes ~1/4; tema/botones/diálogos con
+sombra negra fina de radio 1.5). Además la letra crece otro ~15%:
+tema 23sp (botones 22sp), nombres de álbum 23sp (16sp con 5-6
+columnas), barras 30sp, menús 28sp, diálogos 32/24sp, Ajustes
+25/23sp; la barra inferior de selección se mantiene a 16sp para
+que quepan los 6 botones. *Ajustes:* fondo **azul** medio
+(`#8FB4E3`, antes blanco), legible con el texto rojo.
+La **v27** agranda la letra, la colorea y ordena álbumes por nombre,
+a pedido de Tadeo. *Letra:* tamaños de texto +25-30% en barras,
+nombres/conteos de álbumes, menús, diálogos, Ajustes y selección
+(tema 20sp; barra inferior de selección a 16sp para que quepan los
+6 botones). *Color:* texto **rojo con contorno verde** en toda la
+app — `OutlineTextView` dibuja el layout dos veces (trazo verde
+grueso + relleno rojo) para los textos por código, y el tema pone
+rojo con sombra verde a botones/campos/diálogos del sistema.
+*Orden:* Ajustes → CLASIFICAR POR agrega **Nombre (A-Z)** y
+**Nombre (Z-A)** (Collator es-MX) junto a recientes/antiguos; por
+nombre, mover/copiar una foto a un álbum ya no lo sube hasta
+arriba. Los preferidos siguen primero en orden de elección y el
+resto sigue el orden elegido; la elección se guarda (`albumSort`,
+migra desde `sortAsc`).
+La **v26** hace los álbumes preferidos **ilimitados** y pone la fuente
+**Olde English** de Tadeo en toda la app. *Preferidos:* «Establecer
+álbumes preferidos» muestra todos los álbumes con la selección azul
+60% + ✓, selección múltiple sin límite (con «Selec. todo» y conteo),
+CANCELAR/GUARDAR; quedan primeros con ★ en el orden en que se
+eligieron, los ocultos elegidos dejan de estarlo, y el preferido único
+de v25 se migra solo a la lista. *Fuente:* `OldeEnglish.ttf` embebida
+en `assets/fonts/` y como `@font/olde_english`; el tema la aplica a
+barras, nombres/conteos de álbumes, menús, diálogos, Ajustes, Ayuda,
+barras de selección, visor y editor de recorte (ayudante `Fonts` para
+vistas por código y negritas).
+La **v25** corrige el mensaje falso al mover y simplifica Ajustes y el
+álbum preferido, a pedido de Tadeo. (1) *Mover ya no dice papelera*:
+mover sigue siendo copiar al destino + quitar los originales, pero los
+originales ahora se **eliminan** con `createDeleteRequest`, así el
+diálogo de Android pide confirmar la eliminación de los originales (la
+copia ya quedó en el álbum destino) en vez de «mover a la papelera».
+La primera vez se explica antes en español. Aplica a todo Mover
+(cuadrícula, visor y destino SAF, que pasan por `Ops.moveItems`);
+**Borrar normal sigue yendo a la papelera del sistema** (30 días).
+(2) *Fuera «Permitir administrar medios»* de Ajustes → PERMISOS y el
+permiso `MANAGE_MEDIA` del manifiesto: no funcionaba en su teléfono y
+prefiere autorizar manualmente en el diálogo de Android (y «Autorizar
+todo» SAF para carpetas). (3) *Fuera «Eliminar permanentemente (sin
+papelera)»* de Ajustes; si quedó activado de una versión anterior, la
+preferencia se limpia al abrir y Borrar vuelve a la papelera.
+(4) *Establecer álbum preferido* ya no es un diálogo de lista: muestra
+**todos los álbumes** (también los ocultos) con la misma interfaz de
+selección que Borrar —velo azul transparente 60% + ✓ blanco—,
+selección única (el preferido actual viene marcado; tocar otro mueve
+la marca; tocar el mismo lo desmarca) y barra CANCELAR/GUARDAR. Al
+guardar, el elegido queda primero con ★ (si estaba oculto, deja de
+estarlo); sin selección, queda sin preferido.
 La **v24** agrega en el visor los botones de **girar a la izquierda
 (↺), recortar y girar a la derecha (↻)** en una barra inferior negra
 (iconos blancos estilo LG; la barra se esconde/muestra con el toque como
@@ -328,13 +412,17 @@ Lista de regresión en `REGRESION.md`.
   - *Borrar / Ocultar álbumes*: selección múltiple de álbumes igual que
     la de fotos (Selec. todo, contador, velo azul 60% + ✓, barra
     CANCELAR/BORRAR u OCULTAR). Ocultar es solo dentro de la app.
-  - *Álbum preferido*: queda fijo al principio de la cuadrícula (★), del
-    mismo tamaño que los demás.
+  - *Álbum preferido*: se elige en la cuadrícula de todos los álbumes
+    con la selección azul 60% + ✓ (única, CANCELAR/GUARDAR) y queda fijo
+    al principio (★), del mismo tamaño que los demás.
   - *Archivos bloqueados*: los bloqueados (desde el visor o dejando
     presionada una foto) se ocultan salvo que se active esta opción (🔒).
-  - *Ajustes*: **Clasificar por más recientes / más antiguos** (aplica a
-    álbumes, videos y favoritos), exhibir bloqueados, duración
-    de videos y columnas de cuadrícula de álbumes y de fotos/videos (2–6).
+  - *Ajustes*: estado del acceso a fotos/videos, **clasificar por más
+    recientes / más antiguos** (aplica a álbumes, videos y favoritos),
+    mostrar álbumes ocultos, exhibir bloqueados, duración de videos y
+    columnas de cuadrícula de álbumes y de fotos/videos (2–6). Sin
+    «administrar medios» ni «eliminar permanentemente»: mover/eliminar
+    se autoriza manualmente y Borrar va a la papelera del sistema.
   - *Ayuda*: explicación de gestos y menús.
 - **Cajón ☰**: TIPO DE VISUALIZACIÓN (Álbumes, Videos),
   MI ÁLBUM (Favoritos).
@@ -357,7 +445,7 @@ Android SDK (`platforms;android-36`, `build-tools;36.0.0`) en `../android-sdk`
 
 ```bash
 ./build.sh
-# genera Galeria.apk, GaleriaLG-Android16.apk y GaleriaLG-v15.apk (versión 15.0)
+# genera Galeria.apk, GaleriaLG-Android16.apk y GaleriaLG-v32.apk (versión 32.0)
 ```
 
 ## Instalar

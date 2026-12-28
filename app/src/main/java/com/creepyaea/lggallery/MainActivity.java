@@ -76,9 +76,9 @@ public class MainActivity extends Activity {
     private int mode = M_ALBUMS;
     private String albumId, albumName;
     private boolean selectMode = false; // selección de álbumes (Borrar/Ocultar/Mostrar)
-    private String albumAction = null; // "BORRAR" | "OCULTAR" | "MOSTRAR" (v12)
+    private String albumAction = null; // "BORRAR" | "OCULTAR" | "MOSTRAR" | "PREFERIDO" (v25)
     private boolean unhideMode = false; // cuadrícula solo con álbumes ocultos (v12)
-    private final Set<String> selectedAlbums = new HashSet<>();
+    private final Set<String> selectedAlbums = new java.util.LinkedHashSet<>(); // orden de toque (preferidos v26)
     // Modo selección de fotos/videos (v6, captura LG): MOVER/COPIAR/COMPARTIR/BORRAR
     private String mediaAction = null; // null = sin selección; "GENERICO" = presión larga
     private final Set<String> selectedItems = new HashSet<>();
@@ -93,6 +93,8 @@ public class MainActivity extends Activity {
     private int destReturnMode = M_ALBUM;
 
     private FrameLayout content, drawerOverlay, rootFrame;
+    private View drawerPanel, drawerDim; // v31: gesto de cajón siguiendo el dedo
+    private float edgeDownX, edgeDownY; private boolean edgeTracking, drawerDragging, drawerOpening;
     private PinchGridView currentGrid;
     private BaseAdapter currentAdapter;
     private TextView title;
@@ -134,20 +136,57 @@ public class MainActivity extends Activity {
         return new HashSet<>(prefs(a).getStringSet("locked", new HashSet<>()));
     }
     private boolean sortAsc() { return prefs(this).getBoolean("sortAsc", false); }
+    // v27: orden de ÁLBUMES: "recent" / "old" / "nameAZ" / "nameZA".
+    // Con nombre A-Z/Z-A, mover/copiar una foto a un álbum ya NO lo
+    // sube hasta arriba (el orden no depende de la fecha). Sin pref
+    // guardada se migra desde sortAsc (recientes/antiguos).
+    private String albumSort() {
+        String m = prefs(this).getString("albumSort", null);
+        if (m != null) return m;
+        return sortAsc() ? "old" : "recent";
+    }
+    private void setAlbumSort(String mode) {
+        SharedPreferences.Editor e = prefs(this).edit()
+                .putString("albumSort", mode);
+        if ("recent".equals(mode)) e.putBoolean("sortAsc", false);
+        if ("old".equals(mode)) e.putBoolean("sortAsc", true);
+        e.apply();
+    }
     private boolean showLocked() { return prefs(this).getBoolean("showLocked", false); }
     private boolean showDuration() { return prefs(this).getBoolean("showDuration", true); }
-    // v11: papelera del sistema (30 días) por defecto; permanente solo si
-    // el usuario lo activa en Ajustes.
-    public static boolean deletePermanent(android.app.Activity a) {
-        return prefs(a).getBoolean("deletePermanent", false);
-    }
-    private boolean pendingDeletePermanent = false;
+    // v25: Borrar siempre usa la papelera del sistema. La opción de
+    // eliminar permanentemente se retiró de Ajustes a pedido de Tadeo;
+    // la preferencia vieja se limpia al abrir la app (ver onCreate).
     private int albumColumns() { return clampCols(prefs(this).getInt("albumColumns", 3)); }
     private int mediaColumns() {
         return clampCols(prefs(this).getInt("mediaColumns", prefs(this).getInt("columns", 3)));
     }
     private static int clampCols(int c) { return Math.max(PinchGridView.MIN_COLS, Math.min(PinchGridView.MAX_COLS, c)); }
-    private String preferredAlbum() { return prefs(this).getString("preferredAlbum", null); }
+    // v26: álbumes preferidos ILIMITADOS, en el orden en que Tadeo los
+    // eligió. Se guardan como lista ordenada (ids separados por \n);
+    // el preferido único de v25 ("preferredAlbum") se migra solo.
+    private java.util.List<String> preferredAlbums() {
+        java.util.List<String> out = new ArrayList<>();
+        String raw = prefs(this).getString("preferredAlbums", null);
+        if (raw != null) {
+            for (String id : raw.split("\n"))
+                if (!id.trim().isEmpty() && !out.contains(id.trim()))
+                    out.add(id.trim());
+            return out;
+        }
+        String old = prefs(this).getString("preferredAlbum", null);
+        if (old != null) out.add(old);
+        return out;
+    }
+    private boolean isPreferred(String albumId) {
+        return albumId != null && preferredAlbums().contains(albumId);
+    }
+    private void savePreferredAlbums(java.util.List<String> ids) {
+        prefs(this).edit()
+                .putString("preferredAlbums", String.join("\n", ids))
+                .remove("preferredAlbum")
+                .apply();
+    }
     // v12: álbumes ocultos (solo dentro de la app, persistente).
     private Set<String> hiddenAlbums() {
         return new HashSet<>(prefs(this).getStringSet("hiddenAlbums", new HashSet<>()));
@@ -155,6 +194,11 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        // v25: ya no existe «Eliminar permanentemente» en Ajustes; si
+        // quedó activado de una versión anterior, se vuelve al borrado
+        // normal a la papelera del sistema.
+        if (prefs(this).contains("deletePermanent"))
+            prefs(this).edit().remove("deletePermanent").apply();
         // Predictive back (Android 13+): sin registrar este callback, el sistema
         // cierra la actividad sin llamar a onBackPressed (ese era el error de la v2).
         backCallback = () -> { if (!handleBack()) finish(); };
@@ -243,17 +287,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Pantalla del sistema para conceder MANAGE_MEDIA (Android 12+). */
-    private void requestManageMedia() {
-        try {
-            Intent i = new Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA);
-            i.setData(Uri.parse("package:" + getPackageName()));
-            startActivity(i);
-        } catch (Exception e) {
-            openAppSettings();
-        }
-    }
-
     /**
      * v18: requisito de permiso explícito antes de mover/copiar/eliminar.
      * - Sin ningún acceso: se pide el permiso y no se ejecuta.
@@ -274,10 +307,8 @@ public class MainActivity extends Activity {
                 .setTitle("Acceso limitado a tus fotos")
                 .setMessage("Solo diste acceso a algunas fotos y videos. "
                         + "Para " + accion + " sin errores conviene dar acceso "
-                        + "completo a Fotos y videos.\n\n"
-                        + "También puedes activar en Ajustes → PERMISOS "
-                        + "«Permitir administrar medios» para que Android no "
-                        + "pida confirmación en cada movimiento.")
+                        + "completo a Fotos y videos. Android pedirá tu "
+                        + "confirmación manual cuando haga falta.")
                 .setNegativeButton("Cancelar", null)
                 .setNeutralButton("Continuar así", (d, w) -> proceed.run())
                 .setPositiveButton("Dar acceso completo", (d, w) -> {
@@ -341,7 +372,7 @@ public class MainActivity extends Activity {
             bottomInset = in.getSystemWindowInsetBottom();
             col.setPadding(0, in.getSystemWindowInsetTop(), 0, bottomInset);
             col.setBackgroundColor(SLATE);
-            content.setBackgroundColor(Color.WHITE);
+            content.setBackgroundColor(mode == M_SETTINGS ? 0xFFD9A400 : Color.WHITE);
             if (bottomBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
                 FrameLayout.LayoutParams lp =
                         (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
@@ -350,6 +381,7 @@ public class MainActivity extends Activity {
             }
             return in;
         });
+        Fonts.apply(root); // v26: Olde English en toda la app
         setContentView(root);
         showMode();
     }
@@ -394,42 +426,44 @@ public class MainActivity extends Activity {
             // ☐ Selec. todo ......... N / seleccionado(s)
             boolean albumSel = mediaAction == null;
             int selCount = albumSel ? selectedAlbums.size() : selectedItems.size();
+            // v26: preferidos es selección múltiple ilimitada, igual
+            // interfaz que Borrar (con «Selec. todo» y conteo).
             boolean allSel = albumSel
                     ? selCount > 0 && selCount >= currentAlbumsCount
                     : !currentGridItems.isEmpty()
                             && selectedItems.size() >= currentGridItems.size();
-            TextView check = new TextView(this);
+            TextView check = new OutlineTextView(this);
             check.setText(allSel ? "☑" : "☐");
             check.setTextColor(Color.WHITE);
-            check.setTextSize(26);
+            check.setTextSize(32);
             check.setPadding(dp(10), dp(4), dp(6), dp(4));
             check.setOnClickListener(v -> { if (albumSel) toggleSelectAllAlbums(); else toggleSelectAll(); });
             topBar.addView(check);
-            TextView selAll = new TextView(this);
+            TextView selAll = new OutlineTextView(this);
             selAll.setText("Selec. todo");
             selAll.setTextColor(Color.WHITE);
-            selAll.setTextSize(19);
+            selAll.setTextSize(30);
             selAll.setOnClickListener(v -> { if (albumSel) toggleSelectAllAlbums(); else toggleSelectAll(); });
             topBar.addView(selAll, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             LinearLayout countCol = new LinearLayout(this);
             countCol.setOrientation(LinearLayout.VERTICAL);
             countCol.setGravity(Gravity.END);
-            TextView count = new TextView(this);
+            TextView count = new OutlineTextView(this);
             count.setText(String.valueOf(selCount));
             count.setTextColor(Color.WHITE);
-            count.setTextSize(15);
+            count.setTextSize(25);
             count.setGravity(Gravity.END);
             countCol.addView(count);
-            TextView selLabel = new TextView(this);
+            TextView selLabel = new OutlineTextView(this);
             selLabel.setText(selCount == 1 ? "seleccionado" : "seleccionados");
             selLabel.setTextColor(Color.WHITE);
-            selLabel.setTextSize(13);
+            selLabel.setTextSize(22);
             selLabel.setGravity(Gravity.END);
             countCol.addView(selLabel);
             countCol.setPadding(0, 0, dp(8), 0);
             topBar.addView(countCol);
-            title = new TextView(this); // título oculto, showMode lo sigue usando
+            title = new OutlineTextView(this); // título oculto, showMode lo sigue usando
             return;
         }
         if (mode == M_ALBUM) {
@@ -465,10 +499,10 @@ public class MainActivity extends Activity {
     }
 
     private TextView barTitle(String t) {
-        TextView tv = new TextView(this);
+        TextView tv = new OutlineTextView(this);
         tv.setText(t);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(21);
+        tv.setTextSize(32);
         tv.setSingleLine(true);
         tv.setEllipsize(TextUtils.TruncateAt.END);
         tv.setPadding(dp(10), 0, dp(8), 0);
@@ -537,7 +571,8 @@ public class MainActivity extends Activity {
             View spacer2 = new View(this);
             bar.addView(spacer2, weight());
             bar.addView(slateCapsBtn("CANCELAR", v -> exitAlbumSelection()));
-            String act = albumAction == null ? "BORRAR" : albumAction;
+            String act = albumAction == null ? "BORRAR"
+                    : "PREFERIDO".equals(albumAction) ? "GUARDAR" : albumAction;
             bar.addView(slateCapsBtn(act, v -> runAlbumAction()));
             bar.setVisibility(View.VISIBLE);
         } else {
@@ -554,10 +589,11 @@ public class MainActivity extends Activity {
         b.setText(t);
         b.setAllCaps(true);
         b.setTextColor(SLATE);
-        b.setTextSize(14);
+        b.setTextSize(16); // v28: se mantiene para que quepan los 6 botones de selección
+        b.setPadding(dp(6), 0, dp(6), 0);
         b.setMinWidth(0); b.setMinimumWidth(0); // v13: que quepan DETALLES+MOVER+COPIAR+COMPARTIR+BORRAR
         b.setPadding(dp(6), dp(8), dp(6), dp(8));
-        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTypeface(Fonts.bold(this));
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setOnClickListener(l);
         return b;
@@ -578,7 +614,7 @@ public class MainActivity extends Activity {
         refreshBottomBar();
         if (title != null && mediaAction == null) {
             if (mode == M_ALBUM) title.setText(albumName);
-            else if (mode == M_ALBUMS) title.setText(unhideMode ? "Álbumes ocultos" : selectMode ? "Seleccionar álbumes" : "Álbumes");
+            else if (mode == M_ALBUMS) title.setText("PREFERIDO".equals(albumAction) ? "Álbumes preferidos" : unhideMode ? "Álbumes ocultos" : selectMode ? "Seleccionar álbumes" : "Álbumes");
             else if (mode == M_VIDEOS) title.setText("Videos");
             else if (mode == M_FAVORITES) title.setText("Favoritos");
         }
@@ -653,12 +689,26 @@ public class MainActivity extends Activity {
         refreshSelectionUi();
     }
 
-    /** Entra a selección de álbumes (BORRAR/OCULTAR/MOSTRAR) con la misma
-     *  interfaz que la selección de fotos: velo azul 60% + ✓ (v12). */
+    /** Entra a selección de álbumes (BORRAR/OCULTAR/MOSTRAR/PREFERIDO) con
+     *  la misma interfaz que la selección de fotos: velo azul 60% + ✓
+     *  (v12). PREFERIDO (v25) es selección única sobre TODOS los álbumes
+     *  (también los ocultos), con los preferidos actuales ya marcados. */
     private void enterAlbumSelection(String action) {
         albumAction = action;
         selectMode = true;
         selectedAlbums.clear();
+        if ("PREFERIDO".equals(action)) {
+            // v26: sin límite; los preferidos actuales ya vienen marcados
+            // en su orden guardado.
+            selectedAlbums.addAll(preferredAlbums());
+            unhideMode = false;
+            mode = M_ALBUMS;
+            showMode(); // reconstruir: en esta selección se ven todos
+            Toast.makeText(this,
+                    "Toca los álbumes preferidos que quieras y da GUARDAR",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (mode == M_ALBUMS && currentGrid != null && !unhideMode) refreshSelectionUi();
         else { mode = M_ALBUMS; showMode(); }
         String verb = "BORRAR".equals(action) ? "borrar"
@@ -668,10 +718,13 @@ public class MainActivity extends Activity {
     }
 
     private void exitAlbumSelection() {
+        boolean wasPreferred = "PREFERIDO".equals(albumAction);
         selectMode = false;
         albumAction = null;
         selectedAlbums.clear();
-        if (unhideMode) { unhideMode = false; showMode(); }
+        // Al salir de PREFERIDO hay que reconstruir: esa cuadrícula
+        // incluía también los álbumes ocultos.
+        if (unhideMode || wasPreferred) { unhideMode = false; showMode(); }
         else refreshSelectionUi();
     }
 
@@ -683,6 +736,25 @@ public class MainActivity extends Activity {
     }
 
     private void runAlbumAction() {
+        if ("PREFERIDO".equals(albumAction)) {
+            // v26: ilimitados, en orden de selección. Sin selección =
+            // sin preferidos. Los elegidos que estaban ocultos dejan de
+            // estarlo para verse primeros con su ★.
+            java.util.List<String> chosen = new ArrayList<>(selectedAlbums);
+            if (!chosen.isEmpty()) {
+                Set<String> hidden = hiddenAlbums();
+                if (hidden.removeAll(chosen))
+                    prefs(this).edit().putStringSet("hiddenAlbums", hidden).apply();
+            }
+            savePreferredAlbums(chosen);
+            selectMode = false; albumAction = null; selectedAlbums.clear();
+            unhideMode = false;
+            showMode();
+            Toast.makeText(this, chosen.isEmpty() ? "Sin álbumes preferidos"
+                    : chosen.size() + " álbum(es) preferido(s)",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
         if (selectedAlbums.isEmpty()) {
             Toast.makeText(this, "Selecciona al menos un álbum", Toast.LENGTH_SHORT).show();
             return;
@@ -892,21 +964,39 @@ public class MainActivity extends Activity {
         albums = merged;
         // v12: álbumes ocultos fuera de la cuadrícula (salvo en modo
         // "Mostrar álbumes ocultos", donde solo se ven esos).
+        // v25: al establecer el preferido se muestran TODOS los álbumes.
         Set<String> hidden = hiddenAlbums();
-        if (!hidden.isEmpty() || unhideMode) {
+        if ((!hidden.isEmpty() || unhideMode)
+                && !"PREFERIDO".equals(albumAction)) {
             albums.removeIf(a -> unhideMode != hidden.contains(a.id));
         }
-        Collections.sort(albums, (a, b) -> sortAsc()
-                ? Long.compare(a.latest, b.latest)
-                : Long.compare(b.latest, a.latest));
-        String pref = preferredAlbum();
-        if (pref != null) {
-            for (int i = 0; i < albums.size(); i++) {
-                if (pref.equals(albums.get(i).id)) {
-                    albums.add(0, albums.remove(i));
-                    break;
-                }
+        // v27: orden elegido en Ajustes. Por nombre usa Collator en
+        // español (acentos/ñ bien) y desempata por fecha reciente.
+        final String sortMode = albumSort();
+        final java.text.Collator coll =
+                java.text.Collator.getInstance(new java.util.Locale("es", "MX"));
+        coll.setStrength(java.text.Collator.SECONDARY);
+        Collections.sort(albums, (a, b) -> {
+            if ("nameAZ".equals(sortMode) || "nameZA".equals(sortMode)) {
+                int c = coll.compare(a.name == null ? "" : a.name,
+                        b.name == null ? "" : b.name);
+                if (c == 0) c = Long.compare(b.latest, a.latest);
+                return "nameZA".equals(sortMode) ? -c : c;
             }
+            return "old".equals(sortMode)
+                    ? Long.compare(a.latest, b.latest)
+                    : Long.compare(b.latest, a.latest);
+        });
+        // v26: preferidos primero, en el orden en que se eligieron;
+        // el resto conserva el orden por fecha de arriba.
+        java.util.List<String> prefsList = preferredAlbums();
+        if (!prefsList.isEmpty()) {
+            java.util.List<Media.Album> front = new ArrayList<>();
+            for (String id : prefsList)
+                for (Media.Album a : albums)
+                    if (id.equals(a.id) && !front.contains(a)) front.add(a);
+            albums.removeAll(front);
+            albums.addAll(0, front);
         }
         return albums;
     }
@@ -937,8 +1027,9 @@ public class MainActivity extends Activity {
         rebuildTopBar();
         refreshBottomBar();
         content.removeAllViews();
+        content.setBackgroundColor(mode == M_SETTINGS ? 0xFFD9A400 : Color.WHITE);
         switch (mode) {
-            case M_ALBUMS: title.setText(unhideMode ? "Álbumes ocultos" : selectMode ? "Seleccionar álbumes" : "Álbumes"); showAlbums(); break;
+            case M_ALBUMS: title.setText("PREFERIDO".equals(albumAction) ? "Álbumes preferidos" : unhideMode ? "Álbumes ocultos" : selectMode ? "Seleccionar álbumes" : "Álbumes"); showAlbums(); break;
             case M_VIDEOS: title.setText("Videos"); showGrid(filter(it -> it.video), "No hay videos."); break;
             case M_FAVORITES: {
                 title.setText("Favoritos");
@@ -956,6 +1047,7 @@ public class MainActivity extends Activity {
             case M_SETTINGS: title.setText("Ajustes"); showSettings(); break;
             case M_HELP: title.setText("Ayuda"); showHelp(); break;
         }
+        Fonts.apply(content); Fonts.apply(topBar); Fonts.apply(bottomBar);
         if (pendingAnim != 0) {
             int anim = pendingAnim > 0 ? R.anim.ppt_push_in : R.anim.ppt_pop_in;
             pendingAnim = 0;
@@ -980,10 +1072,10 @@ public class MainActivity extends Activity {
     private void showEmpty(String msg, Runnable onTap) {
         currentGrid = null; currentAdapter = null;
         content.removeAllViews();
-        TextView tv = new TextView(this);
+        TextView tv = new OutlineTextView(this);
         tv.setText(msg);
         tv.setTextColor(0xFF666666);
-        tv.setTextSize(16);
+        tv.setTextSize(25);
         tv.setGravity(Gravity.CENTER);
         tv.setPadding(dp(28), dp(28), dp(28), dp(28));
         if (onTap != null) tv.setOnClickListener(v -> onTap.run());
@@ -1160,16 +1252,21 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View grad = new View(this);
+        // v32: degradado más fuerte para que el azul rey sin contorno
+        // se lea sobre portadas oscuras y claras.
         grad.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, 0x99000000}));
+                new int[]{0x00000000, 0xCC000000}));
         FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(72));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(96));
         glp.gravity = Gravity.BOTTOM;
         f.addView(grad, glp);
 
-        h.label = new TextView(this);
-        h.label.setTextColor(Color.WHITE);
-        h.label.setShadowLayer(4, 1, 1, 0xAA000000);
+        // v32: nombre y conteo del álbum en azul rey, sin contorno
+        // (antes blanco con contorno blanco: se veía muy blanco).
+        OutlineTextView albumLabel = new OutlineTextView(this);
+        albumLabel.setOutlineEnabled(false);
+        albumLabel.setTextColor(OutlineTextView.ROYAL_BLUE);
+        h.label = albumLabel;
         h.label.setMaxLines(2);
         h.label.setEllipsize(TextUtils.TruncateAt.END);
         h.label.setPadding(dp(10), 0, dp(8), dp(8));
@@ -1178,10 +1275,10 @@ public class MainActivity extends Activity {
         llp.gravity = Gravity.BOTTOM | Gravity.START;
         f.addView(h.label, llp);
 
-        h.play = new TextView(this);
+        h.play = new OutlineTextView(this);
         h.play.setText("▶");
         h.play.setTextColor(Color.WHITE);
-        h.play.setTextSize(18);
+        h.play.setTextSize(27);
         h.play.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
@@ -1217,11 +1314,10 @@ public class MainActivity extends Activity {
         chlp.gravity = Gravity.CENTER;
         f.addView(h.check, chlp);
 
-        h.corner = new TextView(this);
+        h.corner = new OutlineTextView(this);
         h.corner.setText("☐");
-        h.corner.setTextSize(26);
+        h.corner.setTextSize(32);
         h.corner.setTextColor(Color.WHITE);
-        h.corner.setShadowLayer(4, 1, 1, 0xAA000000);
         h.corner.setPadding(dp(4), 0, dp(4), 0);
         FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1234,13 +1330,12 @@ public class MainActivity extends Activity {
     }
 
     private TextView bigCheck() {
-        TextView check = new TextView(this);
+        TextView check = new OutlineTextView(this);
         check.setText("✓");
         check.setTextColor(Color.WHITE);
-        check.setTextSize(44);
-        check.setTypeface(Typeface.DEFAULT_BOLD);
+        check.setTextSize(51);
+        check.setTypeface(Fonts.bold(this));
         check.setGravity(Gravity.CENTER);
-        check.setShadowLayer(6, 1, 1, 0xAA000000);
         return check;
     }
 
@@ -1250,9 +1345,9 @@ public class MainActivity extends Activity {
         if (a.cover != null) Media.thumbCover(h.iv, a.cover.uri, a.cover.video);
         else h.iv.setImageBitmap(null);
         h.label.setText(a.count + "\n" + a.name);
-        h.label.setTextSize(albumColumns() >= 5 ? 11 : 15);
+        h.label.setTextSize(albumColumns() >= 5 ? 18 : 25); // v31: letra un poco más grande
         h.play.setVisibility(a.cover != null && a.cover.video ? View.VISIBLE : View.GONE);
-        h.star.setVisibility(a.id.equals(preferredAlbum()) ? View.VISIBLE : View.GONE);
+        h.star.setVisibility(isPreferred(a.id) ? View.VISIBLE : View.GONE);
         boolean hasLocked = false;
         if (showLocked()) {
             Set<String> lock = locked(this);
@@ -1294,6 +1389,7 @@ public class MainActivity extends Activity {
         if (mode == M_DESTINATION) {
             performDestination(a.name, albumPath(a));
         } else if (selectMode) {
+            // v26: preferidos también es selección múltiple (sin límite).
             if (selectedAlbums.contains(a.id)) selectedAlbums.remove(a.id);
             else selectedAlbums.add(a.id);
             refreshSelectionUi();
@@ -1305,11 +1401,10 @@ public class MainActivity extends Activity {
     }
 
     private TextView badge(String t, int color) {
-        TextView tv = new TextView(this);
+        TextView tv = new OutlineTextView(this);
         tv.setText(t);
         tv.setTextColor(color);
-        tv.setTextSize(17);
-        tv.setShadowLayer(4, 1, 1, 0xAA000000);
+        tv.setTextSize(26);
         return tv;
     }
 
@@ -1396,11 +1491,11 @@ public class MainActivity extends Activity {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFF0FB5A3);
         bg.setCornerRadii(new float[]{dp(24), dp(24), 0, 0, 0, 0, dp(24), dp(24)});
-        fastThumb = new TextView(this);
+        fastThumb = new OutlineTextView(this);
         fastThumb.setText("≡");
         fastThumb.setTextColor(Color.WHITE);
-        fastThumb.setTextSize(22);
-        fastThumb.setTypeface(Typeface.DEFAULT_BOLD);
+        fastThumb.setTextSize(34);
+        fastThumb.setTypeface(Fonts.bold(this));
         fastThumb.setGravity(Gravity.CENTER);
         fastThumb.setBackground(bg);
         fastThumb.setElevation(dp(6));
@@ -1412,10 +1507,10 @@ public class MainActivity extends Activity {
         tlp.gravity = Gravity.TOP | Gravity.END;
         content.addView(fastThumb, tlp);
 
-        fastBubble = new TextView(this);
+        fastBubble = new OutlineTextView(this);
         fastBubble.setTextColor(Color.WHITE);
-        fastBubble.setTextSize(15);
-        fastBubble.setTypeface(Typeface.DEFAULT_BOLD);
+        fastBubble.setTextSize(25);
+        fastBubble.setTypeface(Fonts.bold(this));
         GradientDrawable bb = new GradientDrawable();
         bb.setColor(SLATE);
         bb.setCornerRadius(dp(20));
@@ -1536,10 +1631,10 @@ public class MainActivity extends Activity {
         menu.setBackgroundColor(Color.WHITE);
         menu.setElevation(dp(8));
         for (int i = 0; i < items.length; i++) {
-            TextView row = new TextView(this);
+            TextView row = new OutlineTextView(this);
             row.setText(items[i]);
             row.setTextColor(0xFF111111);
-            row.setTextSize(19);
+            row.setTextSize(30);
             row.setPadding(dp(20), dp(16), dp(20), dp(16));
             final int idx = i;
             row.setOnClickListener(v -> {
@@ -1549,11 +1644,12 @@ public class MainActivity extends Activity {
             menu.addView(row);
             if (i < items.length - 1) {
                 View div = new View(this);
-                div.setBackgroundColor(0xFFEEEEEE);
+                div.setBackgroundColor(Color.TRANSPARENT);
                 menu.addView(div, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
             }
         }
+        Fonts.applyRed(menu); // v31: recuadro blanco, rojo
         popup = new PopupWindow(menu, (int) (screenW() * 0.72f),
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setAnimationStyle(R.style.PopupAnim);
@@ -1571,7 +1667,7 @@ public class MainActivity extends Activity {
                     if (a.id.equals(albumId)) { albumDetails(a); break; }
                 break;
             case 4:
-                prefs(this).edit().putBoolean("sortAsc", !sortAsc()).apply();
+                setAlbumSort(sortAsc() ? "recent" : "old");
                 Toast.makeText(this, sortAsc() ? "Más antiguos primero"
                         : "Más recientes primero", Toast.LENGTH_SHORT).show();
                 showMode();
@@ -1624,9 +1720,9 @@ public class MainActivity extends Activity {
         h.iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
         f.addView(h.iv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        h.videoBadge = new TextView(this);
+        h.videoBadge = new OutlineTextView(this);
         h.videoBadge.setTextColor(Color.WHITE);
-        h.videoBadge.setTextSize(12);
+        h.videoBadge.setTextSize(18);
         h.videoBadge.setBackgroundColor(0x88000000);
         h.videoBadge.setPadding(dp(6), dp(2), dp(6), dp(2));
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
@@ -1719,6 +1815,83 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // v31: gesto de cajón siguiendo el dedo. Deslizar a la derecha desde
+    // el borde izquierdo abre el menú lateral; deslizar a la izquierda
+    // con el cajón abierto lo cierra. Solo gestos horizontales claros:
+    // el scroll vertical, el pellizco y los toques en álbumes no se tocan.
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent e) {
+        int act = e.getActionMasked();
+        float panelW = screenW() * 0.85f;
+        if (act == android.view.MotionEvent.ACTION_POINTER_DOWN) {
+            edgeTracking = false; // pellizco: no es gesto de cajón
+            if (drawerDragging) { settleDrawer(); return true; }
+        } else if (act == android.view.MotionEvent.ACTION_DOWN) {
+            edgeDownX = e.getRawX(); edgeDownY = e.getRawY();
+            drawerDragging = false;
+            // Abrir: solo desde el borde izquierdo y sin cajón abierto.
+            // Cerrar: con cajón abierto, desde cualquier punto.
+            edgeTracking = drawerOverlay != null || edgeDownX <= dp(28);
+        } else if (act == android.view.MotionEvent.ACTION_MOVE && edgeTracking) {
+            float dx = e.getRawX() - edgeDownX, dy = e.getRawY() - edgeDownY;
+            if (!drawerDragging) {
+                if (Math.abs(dy) > dp(14) && Math.abs(dy) >= Math.abs(dx)) {
+                    edgeTracking = false; // scroll vertical: no interceptar
+                } else if (drawerOverlay == null && dx > dp(14) && dx > Math.abs(dy)) {
+                    openDrawer();
+                    if (drawerPanel != null) {
+                        drawerPanel.animate().cancel();
+                        if (drawerDim != null) drawerDim.animate().cancel();
+                        drawerDragging = true; drawerOpening = true;
+                        sendCancel(e);
+                    }
+                } else if (drawerOverlay != null && dx < -dp(14) && -dx > Math.abs(dy)) {
+                    if (drawerPanel != null) {
+                        drawerPanel.animate().cancel();
+                        drawerDragging = true; drawerOpening = false;
+                        sendCancel(e);
+                    }
+                }
+            }
+            if (drawerDragging && drawerPanel != null) {
+                float tx = drawerOpening
+                        ? Math.max(-panelW, Math.min(0f, -panelW + dx))
+                        : Math.max(-panelW, Math.min(0f, dx));
+                drawerPanel.setTranslationX(tx);
+                if (drawerDim != null)
+                    drawerDim.setAlpha(1f + tx / panelW);
+                return true;
+            }
+        } else if ((act == android.view.MotionEvent.ACTION_UP
+                || act == android.view.MotionEvent.ACTION_CANCEL) && drawerDragging) {
+            settleDrawer(e.getRawX() - edgeDownX);
+            return true;
+        }
+        return super.dispatchTouchEvent(e);
+    }
+
+    private void sendCancel(android.view.MotionEvent e) {
+        android.view.MotionEvent c = android.view.MotionEvent.obtain(e);
+        c.setAction(android.view.MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(c);
+        c.recycle();
+    }
+
+    private void settleDrawer() { settleDrawer(0f); }
+
+    private void settleDrawer(float dx) {
+        drawerDragging = false; edgeTracking = false;
+        if (drawerPanel == null) return;
+        float panelW = screenW() * 0.85f;
+        boolean open = drawerOpening ? dx > panelW * 0.3f
+                : dx > -panelW * 0.3f;
+        if (!open) { closeDrawer(); return; }
+        drawerPanel.animate().translationX(0f).setDuration(220)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        if (drawerDim != null) drawerDim.animate().alpha(1f).setDuration(220).start();
+    }
+
     // ---------- Cajón lateral (3 líneas) ----------
     private void openDrawer() {
         if (drawerOverlay != null) return;
@@ -1727,6 +1900,7 @@ public class MainActivity extends Activity {
 
         drawerOverlay = new FrameLayout(this);
         View dim = new View(this);
+        drawerDim = dim;
         dim.setBackgroundColor(0x88000000);
         dim.setOnClickListener(v -> closeDrawer());
         FrameLayout.LayoutParams dlp = match();
@@ -1734,12 +1908,17 @@ public class MainActivity extends Activity {
         drawerOverlay.addView(dim, dlp);
 
         LinearLayout panel = new LinearLayout(this);
+        drawerPanel = panel;
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackgroundColor(Color.WHITE);
+        // v30: menú lateral verde medio (menos oscuro que v29).
+        panel.setBackgroundColor(0xFF1E7A4F);
         panel.setElevation(dp(8));
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(0xFF1E7A4F);
+        scroll.setFillViewport(true);
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
+        menu.setBackgroundColor(0xFF1E7A4F);
         menu.addView(sectionHeader("TIPO DE VISUALIZACIÓN"));
         menu.addView(drawerRow("▦", "Álbumes", M_ALBUMS));
         menu.addView(drawerRow("▶", "Videos", M_VIDEOS));
@@ -1747,11 +1926,34 @@ public class MainActivity extends Activity {
         menu.addView(drawerRow("★", "Favoritos", M_FAVORITES));
         scroll.addView(menu);
         panel.addView(scroll, match());
+        // v30: tocar dentro del cajón (fuera de una fila) o deslizar
+        // hacia la izquierda dentro de él también lo cierra.
+        final float[] downX = {0f}; final long[] downT = {0L};
+        View.OnTouchListener drawerTouch = (v, e) -> {
+            if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) {
+                downX[0] = e.getRawX(); downT[0] = e.getEventTime();
+            } else if (e.getAction() == android.view.MotionEvent.ACTION_UP) {
+                float dx = e.getRawX() - downX[0];
+                if (dx < -dp(60)) { closeDrawer(); return true; }
+                // Toque corto sin desplazamiento sobre el panel: cerrar.
+                // (Las filas consumen su propio toque y ya cierran al
+                // elegir; esto cubre encabezados y espacio vacío.)
+                if (Math.abs(dx) < dp(12)
+                        && e.getEventTime() - downT[0] < 300) {
+                    closeDrawer(); return true;
+                }
+            }
+            return false;
+        };
+        panel.setOnTouchListener(drawerTouch);
+        scroll.setOnTouchListener(drawerTouch);
+        menu.setOnTouchListener(drawerTouch);
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
                 (int) (screenW() * 0.85f), ViewGroup.LayoutParams.MATCH_PARENT);
         plp.gravity = Gravity.START;
         plp.topMargin = dp(62); // debajo de la barra superior, como en la captura
         drawerOverlay.addView(panel, plp);
+        Fonts.apply(drawerOverlay);
         root.addView(drawerOverlay, match());
         title.setText("Galería");
         // Animación de entrada: el cajón se desliza desde la izquierda.
@@ -1769,7 +1971,7 @@ public class MainActivity extends Activity {
             return;
         }
         final FrameLayout overlay = drawerOverlay;
-        drawerOverlay = null;
+        drawerOverlay = null; drawerPanel = null; drawerDim = null;
         showMode();
         View dim = overlay.getChildAt(0);
         View panel = overlay.getChildAt(1);
@@ -1789,12 +1991,12 @@ public class MainActivity extends Activity {
     }
 
     private TextView sectionHeader(String t) {
-        TextView h = new TextView(this);
+        TextView h = new OutlineTextView(this);
         h.setText(t);
         h.setTextColor(0xFF777777);
-        h.setTextSize(15);
-        h.setTypeface(Typeface.DEFAULT_BOLD);
-        h.setBackgroundColor(0xFFEEEEEE);
+        h.setTextSize(25);
+        h.setTypeface(Fonts.bold(this));
+        h.setBackgroundColor(Color.TRANSPARENT);
         h.setPadding(dp(18), dp(14), dp(18), dp(14));
         return h;
     }
@@ -1805,12 +2007,12 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(18), dp(12), dp(18), dp(12));
         boolean selected = mode == targetMode || (targetMode == M_ALBUMS && mode == M_ALBUM);
-        row.setBackgroundColor(selected ? 0xFFDDDDDD : Color.WHITE);
+        row.setBackgroundColor(selected ? 0xFF2E9E63 : Color.TRANSPARENT);
 
-        TextView icon = new TextView(this);
+        TextView icon = new OutlineTextView(this);
         icon.setText(glyph);
         icon.setTextColor(Color.WHITE);
-        icon.setTextSize(20);
+        icon.setTextSize(31);
         icon.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
@@ -1818,11 +2020,11 @@ public class MainActivity extends Activity {
         icon.setBackground(circle);
         row.addView(icon, new LinearLayout.LayoutParams(dp(46), dp(46)));
 
-        TextView tv = new TextView(this);
+        TextView tv = new OutlineTextView(this);
         tv.setText(label);
-        tv.setTextSize(21);
+        tv.setTextSize(32);
         tv.setTextColor(selected ? SLATE : 0xFF111111);
-        if (selected) tv.setTypeface(Typeface.DEFAULT_BOLD);
+        if (selected) tv.setTypeface(Fonts.bold(this));
         tv.setPadding(dp(18), 0, 0, 0);
         row.addView(tv);
         row.setOnClickListener(v -> {
@@ -1841,7 +2043,7 @@ public class MainActivity extends Activity {
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.addView(row);
         View div = new View(this);
-        div.setBackgroundColor(0xFFEEEEEE);
+        div.setBackgroundColor(Color.TRANSPARENT);
         wrap.addView(div, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         return wrap;
@@ -1856,7 +2058,7 @@ public class MainActivity extends Activity {
         entries.add(new String[]{"Ocultar álbumes", "ocultar"});
         if (!hiddenAlbums().isEmpty())
             entries.add(new String[]{"Mostrar álbumes ocultos", "mostrar"});
-        entries.add(new String[]{"Establecer álbum preferido", "preferido"});
+        entries.add(new String[]{"Establecer álbumes preferidos", "preferido"});
         entries.add(new String[]{"Exhibir archivos bloqueados"
                 + (showLocked() ? "  \u2713" : ""), "bloqueados"});
         entries.add(new String[]{"Ajustes", "ajustes"});
@@ -1866,10 +2068,10 @@ public class MainActivity extends Activity {
         menu.setBackgroundColor(Color.WHITE);
         menu.setElevation(dp(8));
         for (int i = 0; i < entries.size(); i++) {
-            TextView row = new TextView(this);
+            TextView row = new OutlineTextView(this);
             row.setText(entries.get(i)[0]);
             row.setTextColor(0xFF111111);
-            row.setTextSize(19);
+            row.setTextSize(30);
             row.setPadding(dp(20), dp(16), dp(20), dp(16));
             final String act = entries.get(i)[1];
             row.setOnClickListener(v -> {
@@ -1879,11 +2081,12 @@ public class MainActivity extends Activity {
             menu.addView(row);
             if (i < entries.size() - 1) {
                 View div = new View(this);
-                div.setBackgroundColor(0xFFEEEEEE);
+                div.setBackgroundColor(Color.TRANSPARENT);
                 menu.addView(div, new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
             }
         }
+        Fonts.applyRed(menu); // v31: recuadro blanco, rojo
         popup = new PopupWindow(menu, (int) (screenW() * 0.78f),
                 ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setAnimationStyle(R.style.PopupAnim);
@@ -1939,16 +2142,16 @@ public class MainActivity extends Activity {
         col.setBackgroundColor(Color.WHITE);
         col.setPadding(dp(26), dp(22), dp(26), dp(10));
 
-        TextView titleTv = new TextView(this);
+        TextView titleTv = new OutlineTextView(this);
         titleTv.setText("Nuevo álbum");
         titleTv.setTextColor(Color.BLACK);
-        titleTv.setTextSize(22);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setTextSize(34);
+        titleTv.setTypeface(Fonts.bold(this));
         col.addView(titleTv);
 
         EditText input = new EditText(this);
         input.setSingleLine(true);
-        input.setTextSize(19);
+        input.setTextSize(30);
         input.setTextColor(Color.BLACK);
         GradientDrawable border = new GradientDrawable();
         border.setColor(Color.WHITE);
@@ -1994,7 +2197,7 @@ public class MainActivity extends Activity {
                         android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             }
         });
-        dlg.show();
+        dlg.show(); Fonts.apply(dlg); // v31 rojo en recuadro blanco
     }
 
     private void newAlbumDialog() {
@@ -2014,32 +2217,18 @@ public class MainActivity extends Activity {
         });
     }
 
+    /**
+     * v25 (pedido de Tadeo): establecer el preferido ya no es un diálogo
+     * de lista; muestra TODOS los álbumes con la misma interfaz de
+     * selección que Borrar (velo azul 60% + ✓ blanco), selección múltiple ilimitada (v26)
+     * y barra CANCELAR/GUARDAR. Sin selección al guardar = sin preferidos.
+     */
     private void preferredDialog() {
-        List<Media.Album> albums = visibleAlbums();
-        if (albums.isEmpty()) {
+        if (Media.albumsOf(visibleItems()).isEmpty()) {
             Toast.makeText(this, "No hay álbumes", Toast.LENGTH_SHORT).show();
             return;
         }
-        String[] names = new String[albums.size() + 1];
-        names[0] = "Ninguno (el más reciente)";
-        int checked = 0;
-        for (int i = 0; i < albums.size(); i++) {
-            names[i + 1] = albums.get(i).name + " (" + albums.get(i).count + ")";
-            if (albums.get(i).id.equals(preferredAlbum())) checked = i + 1;
-        }
-        new AlertDialog.Builder(this, R.style.DialogAnimTheme)
-                .setTitle("Establecer álbum preferido")
-                .setSingleChoiceItems(names, checked, (d, which) -> {
-                    prefs(this).edit().putString("preferredAlbum",
-                            which == 0 ? null : albums.get(which - 1).id).apply();
-                    d.dismiss();
-                    navigateTo(M_ALBUMS, true);
-                    Toast.makeText(this, which == 0 ? "Sin álbum preferido"
-                            : "Álbum preferido: " + albums.get(which - 1).name,
-                            Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("Cancelar", null)
-                .show();
+        enterAlbumSelection("PREFERIDO");
     }
 
     // ---------- Diálogo al dejar presionado un álbum ----------
@@ -2067,16 +2256,16 @@ public class MainActivity extends Activity {
         col.setBackgroundColor(Color.WHITE);
         col.setPadding(dp(26), dp(22), dp(26), dp(10));
 
-        TextView titleTv = new TextView(this);
+        TextView titleTv = new OutlineTextView(this);
         titleTv.setText("Renombrar");
         titleTv.setTextColor(Color.BLACK);
-        titleTv.setTextSize(22);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setTextSize(34);
+        titleTv.setTypeface(Fonts.bold(this));
         col.addView(titleTv);
 
         EditText input = new EditText(this);
         input.setSingleLine(true);
-        input.setTextSize(19);
+        input.setTextSize(30);
         input.setTextColor(Color.BLACK);
         GradientDrawable border = new GradientDrawable();
         border.setColor(Color.WHITE);
@@ -2118,7 +2307,7 @@ public class MainActivity extends Activity {
             }
             dlg.dismiss();
             boolean wasHidden = hiddenAlbums().contains(a.id);
-            boolean wasPreferred = a.id.equals(preferredAlbum());
+            boolean wasPreferred = isPreferred(a.id);
             Ops.renameAlbum(this, a, name, (ok, fail, error) -> {
                 if (fail == 0) {
                     Toast.makeText(this, "Álbum renombrado a " + name,
@@ -2146,7 +2335,7 @@ public class MainActivity extends Activity {
                                 .SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             }
         });
-        dlg.show();
+        dlg.show(); Fonts.apply(dlg); // v31 rojo en recuadro blanco
     }
 
     /**
@@ -2180,8 +2369,11 @@ public class MainActivity extends Activity {
                                 .putStringSet("hiddenAlbums", hidden).apply();
                     }
                     if (wasPreferred) {
-                        prefs(this).edit()
-                                .putString("preferredAlbum", found).apply();
+                        java.util.List<String> pl = preferredAlbums();
+                        int ix = pl.indexOf(oldId);
+                        if (ix >= 0) pl.set(ix, found);
+                        else if (!pl.contains(found)) pl.add(found);
+                        savePreferredAlbums(pl);
                     }
                 }
                 all = items;
@@ -2199,7 +2391,7 @@ public class MainActivity extends Activity {
                 + "\nUbicación: " + path
                 + "\nMás antiguo: " + fmt.format(new Date(a.oldest))
                 + "\nMás reciente: " + fmt.format(new Date(a.latest))
-                + (a.id.equals(preferredAlbum()) ? "\n★ Álbum preferido" : "");
+                + (isPreferred(a.id) ? "\n★ Álbum preferido" : "");
         new AlertDialog.Builder(this, R.style.DialogAnimTheme).setTitle("Detalles").setMessage(msg)
                 .setPositiveButton("Cerrar", null).show();
     }
@@ -2297,12 +2489,8 @@ public class MainActivity extends Activity {
         }
         deletePermissionGatePassed = false;
         if (!hasPermission()) { withMediaPermission("eliminar", () -> {}); return; }
-        if (deletePermanent(this)) {
-            msg = "¿Eliminar " + items.size() + " elemento(s) PERMANENTEMENTE? "
-                    + "No se podrán restaurar. (Puedes cambiarlo en Ajustes)";
-        }
         new AlertDialog.Builder(this, R.style.DialogAnimTheme)
-                .setTitle(deletePermanent(this) ? "Eliminar permanentemente" : "Eliminar")
+                .setTitle("Eliminar")
                 .setMessage(msg)
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Eliminar", (d, w) -> trash(items))
@@ -2331,31 +2519,14 @@ public class MainActivity extends Activity {
     }
 
     private void launchDelete(List<Media.Item> items) {
-        if (Ops.canManageMedia(this)) {
-            // Con «administrar medios» concedido no hay diálogo del sistema.
-            pendingDeletePermanent = deletePermanent(this);
-            Ops.deleteDirect(this, items, pendingDeletePermanent, (ok, fail, err) -> {
-                if (fail == 0) {
-                    selectMode = false; albumAction = null; selectedAlbums.clear();
-                    mediaAction = null; selectedItems.clear();
-                    Toast.makeText(this, pendingDeletePermanent
-                            ? "Eliminado permanentemente" : "Eliminado(s)",
-                            Toast.LENGTH_SHORT).show();
-                    load();
-                } else {
-                    restoreTiles();
-                    Ops.toastResult(this, "Eliminados", ok, fail, err);
-                }
-            });
-            return;
-        }
+        // v25: Borrar siempre va a la papelera del sistema con la
+        // confirmación manual de Android (sin MANAGE_MEDIA ni opción
+        // de eliminar permanentemente).
         List<Uri> uris = new ArrayList<>();
         for (Media.Item it : items) uris.add(it.uri);
-        pendingDeletePermanent = deletePermanent(this);
         try {
-            PendingIntent pi = pendingDeletePermanent
-                    ? MediaStore.createDeleteRequest(getContentResolver(), uris)
-                    : MediaStore.createTrashRequest(getContentResolver(), uris, true);
+            PendingIntent pi = MediaStore.createTrashRequest(
+                    getContentResolver(), uris, true);
             startIntentSenderForResult(pi.getIntentSender(), 42, null, 0, 0, 0);
         } catch (Exception e) {
             restoreTiles();
@@ -2391,9 +2562,14 @@ public class MainActivity extends Activity {
     // ---------- Ajustes ----------
     private void showSettings() {
         ScrollView scroll = new ScrollView(this);
+        // v29: TODO Ajustes azul completo (contenido, scroll, columna,
+        // encabezados y filas transparentes encima), no solo columnas.
+        content.setBackgroundColor(0xFFD9A400);
+        scroll.setBackgroundColor(0xFFD9A400);
+        scroll.setFillViewport(true);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setBackgroundColor(Color.WHITE);
+        col.setBackgroundColor(0xFFD9A400);
 
         col.addView(sectionHeader("PERMISOS"));
         String acceso = hasFullMediaAccess()
@@ -2405,47 +2581,39 @@ public class MainActivity extends Activity {
         col.addView(radioRow(acceso, hasFullMediaAccess(), () -> {
             if (!hasFullMediaAccess()) requestFullMediaAccess();
         }));
-        boolean manage = Ops.canManageMedia(this);
-        col.addView(radioRow("Permitir administrar medios"
-                        + (manage ? ": concedido ✓" : " (recomendado)"),
-                manage, () -> { if (!Ops.canManageMedia(this)) requestManageMedia(); }));
-        TextView permNote = new TextView(this);
-        permNote.setText("«Administrar medios» es un permiso especial de "
-                + "Android para galerías: con él, mover, copiar, renombrar y "
-                + "eliminar funcionan sin que Android pida confirmación en "
-                + "cada operación. Sin él, Android pedirá permiso al mover "
-                + "o eliminar archivos que esta app no creó. No es acceso "
-                + "a todos los archivos del teléfono, solo a fotos y videos.");
+        TextView permNote = new OutlineTextView(this);
+        permNote.setText("Al mover o eliminar, Android pedirá tu "
+                + "confirmación manual en su diálogo. Para carpetas que "
+                + "Android no deja escribir por la vía normal, la app "
+                + "pedirá autorizar el almacenamiento una sola vez "
+                + "(«Autorizar todo»).");
         permNote.setTextColor(0xFF666666);
         permNote.setPadding(dp(18), dp(8), dp(18), dp(16));
         col.addView(permNote);
 
         col.addView(sectionHeader("CLASIFICAR POR"));
-        col.addView(radioRow("Más recientes primero", !sortAsc(), () -> {
-            prefs(this).edit().putBoolean("sortAsc", false).apply();
+        col.addView(radioRow("Más recientes primero",
+                "recent".equals(albumSort()), () -> {
+            setAlbumSort("recent");
             showMode();
         }));
-        col.addView(radioRow("Más antiguos primero", sortAsc(), () -> {
-            prefs(this).edit().putBoolean("sortAsc", true).apply();
+        col.addView(radioRow("Más antiguos primero",
+                "old".equals(albumSort()), () -> {
+            setAlbumSort("old");
             showMode();
         }));
-
-        col.addView(sectionHeader("ELIMINAR"));
-        col.addView(switchRow("Eliminar permanentemente (sin papelera)",
-                deletePermanent(this), v -> {
-                    prefs(this).edit().putBoolean("deletePermanent", v).apply();
-                    Toast.makeText(this, v
-                            ? "Al borrar se eliminará para siempre, sin papelera"
-                            : "Al borrar irá a la papelera del sistema (30 días)",
-                            Toast.LENGTH_LONG).show();
-                }));
-        TextView delNote = new TextView(this);
-        delNote.setText("Apagado (recomendado): lo borrado va a la papelera del "
-                + "sistema y se puede restaurar durante 30 días. Encendido: se "
-                + "elimina para siempre al confirmar, sin pasar por la papelera.");
-        delNote.setTextColor(0xFF666666);
-        delNote.setPadding(dp(18), dp(8), dp(18), dp(16));
-        col.addView(delNote);
+        // v27: por nombre; así un álbum no se mueve hasta arriba al
+        // mover/copiar una foto a él.
+        col.addView(radioRow("Nombre (A-Z)",
+                "nameAZ".equals(albumSort()), () -> {
+            setAlbumSort("nameAZ");
+            showMode();
+        }));
+        col.addView(radioRow("Nombre (Z-A)",
+                "nameZA".equals(albumSort()), () -> {
+            setAlbumSort("nameZA");
+            showMode();
+        }));
 
         col.addView(sectionHeader("ÁLBUMES OCULTOS"));
         col.addView(radioRow("Mostrar álbumes ocultos (" + hiddenAlbums().size() + ")",
@@ -2482,9 +2650,13 @@ public class MainActivity extends Activity {
                     }));
         }
 
-        TextView note = new TextView(this);
-        note.setText("La clasificación se aplica a las fotos dentro de los álbumes, "
-                + "los videos, los favoritos y al orden de los álbumes.");
+        TextView note = new OutlineTextView(this);
+        note.setText("La clasificación por fecha se aplica a las fotos dentro "
+                + "de los álbumes, los videos y los favoritos. El orden por "
+                + "nombre (A-Z / Z-A) ordena los álbumes por su nombre: al "
+                + "mover o copiar una foto a un álbum, ese álbum ya no se "
+                + "mueve hasta arriba. Los álbumes preferidos siempre van "
+                + "primero, en el orden en que los elegiste.");
         note.setTextColor(0xFF666666);
         note.setPadding(dp(18), dp(16), dp(18), dp(16));
         col.addView(note);
@@ -2498,14 +2670,14 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(18), dp(14), dp(18), dp(14));
-        TextView radio = new TextView(this);
+        TextView radio = new OutlineTextView(this);
         radio.setText(checked ? "◉" : "○");
-        radio.setTextSize(22);
+        radio.setTextSize(34);
         radio.setTextColor(SLATE);
         row.addView(radio);
-        TextView tv = new TextView(this);
+        TextView tv = new OutlineTextView(this);
         tv.setText(label);
-        tv.setTextSize(18);
+        tv.setTextSize(27);
         tv.setTextColor(0xFF111111);
         tv.setPadding(dp(14), 0, 0, 0);
         row.addView(tv);
@@ -2519,9 +2691,9 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(18), dp(10), dp(18), dp(10));
-        TextView tv = new TextView(this);
+        TextView tv = new OutlineTextView(this);
         tv.setText(label);
-        tv.setTextSize(18);
+        tv.setTextSize(27);
         tv.setTextColor(0xFF111111);
         row.addView(tv, weight());
         Switch sw = new Switch(this);
@@ -2536,7 +2708,7 @@ public class MainActivity extends Activity {
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.addView(row);
         View div = new View(this);
-        div.setBackgroundColor(0xFFEEEEEE);
+        div.setBackgroundColor(Color.TRANSPARENT);
         wrap.addView(div, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
         return wrap;
@@ -2545,13 +2717,13 @@ public class MainActivity extends Activity {
     // ---------- Ayuda ----------
     private void showHelp() {
         ScrollView scroll = new ScrollView(this);
-        TextView tv = new TextView(this);
+        TextView tv = new OutlineTextView(this);
         tv.setTextColor(0xFF222222);
-        tv.setTextSize(16);
+        tv.setTextSize(25);
         tv.setPadding(dp(20), dp(18), dp(20), dp(24));
         tv.setText("Cómo usar la Galería\n\n"
                 + "• Inicio (Álbumes): todos los álbumes se ven del mismo tamaño. "
-                + "El número es la cantidad de elementos y ★ marca tu álbum preferido, "
+                + "El número es la cantidad de elementos y ★ marca tus álbumes preferidos, "
                 + "que se fija al principio.\n\n"
                 + "• Al deslizar una cuadrícula larga aparece a la derecha una pastilla verde con ≡: arrástrala para desplazarte rápido por toda la lista.\n\n"
                 + "• Pellizca la cuadrícula para cambiar el tamaño: junta los dedos "
@@ -2575,19 +2747,25 @@ public class MainActivity extends Activity {
                 + "• Menú ☰ (izquierda): Álbumes, Videos y Favoritos.\n\n"
                 + "• Menú ⋮ (derecha): Nuevo álbum, Borrar, Ocultar álbumes, "
                 + "Mostrar álbumes ocultos (si hay alguno), Establecer álbum "
-                + "preferido, Exhibir archivos bloqueados, Ajustes y Ayuda. "
+                + "preferidos, Exhibir archivos bloqueados, Ajustes y Ayuda. "
                 + "Borrar y Ocultar usan la misma selección azul con ✓ que "
-                + "Mover/Copiar. Los álbumes ocultos solo se ocultan en esta app.\n\n"
-                + "• En Ajustes puedes clasificar por más recientes o más antiguos.\n\n"
+                + "Mover/Copiar. Establecer álbumes preferidos muestra todos "
+                + "los álbumes con esa misma selección: toca los que quieras, "
+                + "sin límite (velo azul con ✓) y da GUARDAR; quedan primeros "
+                + "con ★ en el orden en que los elegiste. "
+                + "Los álbumes ocultos solo se ocultan en esta app.\n\n"
+                + "• En Ajustes puedes clasificar por más recientes, más antiguos o por nombre (A-Z / Z-A); por nombre, un álbum no se mueve hasta arriba al moverle una foto.\n\n"
                 + "• Archivos bloqueados: se ocultan de la galería hasta que actives "
                 + "\"Exhibir archivos bloqueados\". Es un bloqueo dentro de esta app; "
                 + "otras apps aún pueden ver los archivos.\n\n"
-                + "• Al eliminar verás la transición de los mosaicos encogiéndose. "
-                + "Si prefieres que se eliminen para siempre sin restauración, "
-                + "activa en Ajustes \"Eliminar permanentemente\".\n\n"
+                + "• Al eliminar verás la transición de los mosaicos encogiéndose "
+                + "y lo borrado va a la papelera del sistema, donde se puede "
+                + "restaurar durante 30 días.\n\n"
                 + "• Mover copia primero al destino y después Android te pedirá "
-                + "permiso para eliminar los originales: toca Permitir en el "
-                + "diálogo del sistema y el movimiento se completa. Copiar no "
+                + "confirmar la eliminación de los originales (no es mover a "
+                + "la papelera: la copia ya quedó en el álbum destino). Toca "
+                + "Permitir en el diálogo del sistema y el movimiento se "
+                + "completa. Copiar no "
                 + "necesita ese permiso. Al mover o copiar verás un círculo "
                 + "girando hasta que la acción termine.\n\n"
                 + "• El primer recuadro con imagen de cada cuadrícula es un "
@@ -2601,9 +2779,8 @@ public class MainActivity extends Activity {
                 + "y el archivo llegará exacto al destino, sin crear álbumes "
                 + "nuevos.\n\n"
                 + "• Permisos (Ajustes → PERMISOS): da acceso completo a fotos "
-                + "y videos (no solo a algunas) y, si quieres, activa "
-                + "«Permitir administrar medios» para que Android no pida "
-                + "confirmación en cada movimiento o borrado.\n\n"
+                + "y videos (no solo a algunas). Al mover o eliminar, Android "
+                + "pedirá tu confirmación manual en su diálogo.\n\n"
                 + "• Los videos se reproducen con la app que elijas: al tocar uno, "
                 + "Android pregunta qué reproductor usar y si quieres dejarlo por defecto.\n\n"
                 + "• En el visor: desliza para cambiar de foto, pellizca o toca dos veces "
@@ -2628,9 +2805,7 @@ public class MainActivity extends Activity {
             selectedAlbums.clear();
             mediaAction = null;
             selectedItems.clear();
-            Toast.makeText(this, pendingDeletePermanent
-                    ? "Eliminado permanentemente" : "Eliminado(s)",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Eliminado(s)", Toast.LENGTH_SHORT).show();
             load();
         } else if (req == 42) {
             restoreTiles(); // canceló en el diálogo del sistema

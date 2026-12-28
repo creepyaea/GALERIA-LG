@@ -4,6 +4,100 @@ Lista de problemas reportados por Tadeo con la ruta exacta que los dispara.
 Un punto solo se marca cerrado cuando Tadeo lo confirma en su teléfono;
 que compile no lo cierra. Recheck de toda la lista antes de cada entrega.
 
+Estado al entregar v30 (2026-12-28): Tadeo reportó que al mover
+elementos de Download a otras carpetas la app se sale con error; pidió
+contorno blanco muy delgado en la letra roja, verde lateral menos
+oscuro, cerrar el menú lateral tocando/deslizando dentro de él, y
+Ajustes amarillo oscuro en vez de azul claro. v30: nombre seguro ante
+DISPLAY_NAME nulo (String.join con nulo en el hilo de copia era una
+causa probable del cierre desde Download), mover/copiar blindado con
+Throwable por elemento y en callbacks/diálogos (error en diálogo en
+español con excepción exacta, nunca cierre), URIs nulas/duplicadas
+filtradas al eliminar originales; OutlineTextView rojo con contorno
+blanco ~0.06x; cajón verde medio #1E7A4F (elegida #2E9E63), toque
+dentro o deslizar a la izquierda lo cierra; Ajustes amarillo oscuro
+#D9A400 completo. Probar: mover foto y video de Download a álbum
+Pictures, a SECCIONES y a álbum nuevo; contorno blanco delgado;
+cajón verde menos oscuro, cerrarlo tocando dentro y deslizando;
+Ajustes amarillo oscuro legible. ABIERTO hasta su prueba.
+
+Estado al entregar v29 (2026-12-28): Tadeo pidió quitar el contorno
+negro y dejar las letras solo en rojo; que el azul de Ajustes coloree
+todo completo, no solo las columnas; y menú lateral izquierdo verde
+oscuro. v29: OutlineTextView pinta solo relleno rojo, Fonts/tema sin
+sombra y sin setShadowLayer de texto; Ajustes azul #8FB4E3 en
+contenido/scroll/columna con encabezados/filas/divisores
+transparentes y fillViewport; cajón verde oscuro #0B3D2E completo
+(panel/scroll/menú, elegida #14532D). Probar: rojo sin contorno ni
+sombra en barras/álbumes/menús/diálogos, Ajustes azul de arriba a
+abajo sin franjas blancas/grises, y cajón verde oscuro legible con
+Álbumes/Videos/Favoritos. ABIERTO hasta su prueba.
+
+Estado al entregar v28 (2026-12-28): Tadeo reportó el contorno
+verde de las letras muy grueso; pidió letras más grandes, contorno
+muy delgado y negro en lugar de verde, sin que quede grueso. v28:
+OutlineTextView trazo negro ~0.07×tamaño (antes verde 0.24×), tema
+y Fonts con sombra negra fina (radio 1.5 / 0.06×), tamaños +15%
+sobre v27 (tema 23sp, álbumes 23sp, barras 30sp, menús 28sp,
+diálogos 32/24sp; barra de selección sigue 16sp). Probar: contorno
+negro delgado legible en claro y oscuro, letra grande sin cortes en
+barras/álbumes/menús/Ajustes/selección, y fondo azul de Ajustes
+legible. ABIERTO hasta su prueba.
+
+Estado al entregar v27 (2026-12-28): Tadeo reportó la letra Olde
+English muy chica, pidió colorearla de rojo con frontera (contorno)
+verde, que al mover/copiar una foto a un álbum ese álbum se mueve
+hasta arriba, y opción de ordenar álbumes por nombre A-Z además de
+recientes/antiguos. v27: tamaños +25-30%, OutlineTextView rojo con
+contorno verde (tema rojo+sombra verde para sistema), Ajustes con
+Nombre (A-Z)/(Z-A) persistente, preferidos primero y resto por el
+orden elegido. Probar: letra grande sin cortes en barras/álbumes/
+menús/Ajustes/selección, rojo con contorno verde legible en claro y
+oscuro, ordenar A-Z y mover una foto a un álbum de abajo (no debe
+subir), Z-A, volver a recientes, preferidos primero. ABIERTO hasta
+su prueba.
+
+Estado al entregar v26 (2026-12-28): Tadeo reportó que solo se
+establece UN álbum preferido y quiere ilimitados, y pidió cambiar toda
+la fuente de la app a su OldeEnglish.ttf. v26: preferidos = selección
+múltiple sin límite sobre todos los álbumes (velo azul 60% + ✓,
+Selec. todo, conteo, CANCELAR/GUARDAR), guardados en orden de
+elección, primeros con ★, migración del preferido único v25, renombrar
+actualiza la lista; fuente Olde English embebida (assets/fonts +
+@font/olde_english) aplicada por tema y ayudante Fonts a barras,
+álbumes, menús, diálogos, Ajustes/Ayuda, selección, visor y recorte.
+Probar: elegir varios preferidos y guardar (primeros con ★ en orden),
+desmarcar algunos, Selec. todo, cancelar, preferido oculto, y revisar
+que todo el texto se vea con la fuente nueva sin cortarse. Todo sigue
+ABIERTO hasta su prueba.
+
+Estado al entregar v25 (2026-12-28): Tadeo reportó que al mover un
+video salía un mensaje falso de mover a la papelera (al dar sí, sí lo
+movía); pidió quitar de Ajustes «Permitir administrar medios» (no
+funciona, mejor autorizar manual) y lo de eliminar sin papelera, y que
+Establecer álbum preferido muestre todos los álbumes con la selección
+de flecha/velo azul como al borrar. v25: originales al mover se
+eliminan con createDeleteRequest (diálogo de Android de eliminar, no
+papelera; explicación previa una vez; cuadrícula/visor/SAF pasan por
+Ops.moveItems) y Borrar normal sigue a la papelera; fuera
+MANAGE_MEDIA del manifiesto y su opción de Ajustes (autorización
+manual + SAF «Autorizar todo»); fuera «Eliminar permanentemente» y su
+preferencia vieja se limpia al abrir; preferido = cuadrícula de TODOS
+los álbumes (también ocultos) con velo azul 60% + ✓, selección única
+con el actual marcado, CANCELAR/GUARDAR, sin selección = sin
+preferido, elegido oculto deja de estarlo y queda primero con ★.
+Probar: mover video y foto (diálogo debe decir eliminar originales,
+no papelera; cancelar deja duplicados y lo dice), mover a SECCIONES
+(SAF), Borrar foto/álbum/visor (papelera), Ajustes sin esas dos
+opciones, preferido tocando varios álbumes (solo uno marcado),
+guardar, cancelar, desmarcar y guardar sin preferido, preferido
+oculto. Todo sigue ABIERTO hasta su prueba.
+
+Estado al entregar v24 (2026-12-28): girar izquierda/derecha y
+recortar en el visor (ver lista abajo). Tadeo dijo «al parecer ya
+quedó completa» y el código v24 se subió a proyecto-Lg. Sigue ABIERTO
+hasta su prueba detallada de girar/recortar.
+
 Estado al entregar v23 (2026-12-28): Tadeo pidió agregar Renombrar al
 seleccionar álbumes o fotos/videos, con fotos de los menús LG. v23:
 presión larga en álbum = menú título/Compartir/Borrar/Renombrar/
@@ -144,6 +238,10 @@ su prueba en dispositivo, salvo lo que él ya confirmó en mensajes previos.
 - [ ] Borrar álbumes con selección azul 60% + ✓ como Mover/Copiar (v12).
 
 ## Cambios pedidos (verificar que estén y no rompan lo demás)
+- [ ] v25: mover sin mensaje de papelera (eliminar originales),
+  Ajustes sin administrar medios ni eliminar permanentemente,
+  preferido con selección azul única sobre todos los álbumes.
+  Probar rutas del estado v25 arriba.
 - [ ] v24: botones girar izquierda/derecha y recortar en el visor.
   Probar: girar foto 90°/180°/360° y GUARDAR (debe quedar girada en la
   cuadrícula, mismo nombre); salir/cambiar de foto con rotación
@@ -165,3 +263,13 @@ su prueba en dispositivo, salvo lo que él ya confirmó en mensajes previos.
 - [ ] Pantalla «Seleccione el destino» + diálogo Nuevo álbum Álbum_1
   CANCELAR/GUARDAR (v10).
 - [ ] Icono collage GALERIA barra naranja; nombre Galería; Galeria.apk.
+## v31 (2026-12-28) — para probar en teléfono
+- [ ] Deslizar desde el borde izquierdo abre el cajón siguiendo el dedo; soltar corto regresa, soltar lejos lo deja abierto.
+- [ ] Con cajón abierto, deslizar a la izquierda lo cierra siguiendo el dedo; toque dentro y retroceso también.
+- [ ] Scroll vertical de álbumes, pellizco y toque en primer álbum sin que el gesto de borde los rompa.
+- [ ] Letra negra más grande legible en álbumes/barra/cajón verde/Ajustes amarillo; rojo solo en menús y diálogos blancos (Detalles, Renombrar, Nuevo álbum).
+
+## v32 (2026-12-28) — para probar en teléfono
+- [ ] Nombre y conteo de cada álbum en azul rey sin contorno (ya no se ve blanco), legible sobre portadas oscuras y claras, 2 y 6 columnas.
+- [ ] Mismo azul rey en mosaicos de «Seleccione el destino» y álbumes preferidos.
+- [ ] Resto sin cambio v31: letra negra con contorno blanco delgado, rojo solo en menús/diálogos blancos, cajón por gesto, Ajustes amarillo.

@@ -101,7 +101,7 @@ public class ViewerActivity extends Activity {
     private Button barBtn(String text) {
         Button btn = new Button(this);
         btn.setText(text);
-        btn.setTextSize(13);
+        btn.setTextSize(22);
         btn.setAllCaps(false);
         btn.setTextColor(Color.WHITE);
         btn.setBackgroundColor(Color.TRANSPARENT);
@@ -131,7 +131,7 @@ public class ViewerActivity extends Activity {
 
         playBtn = new Button(this);
         playBtn.setText("▶");
-        playBtn.setTextSize(34);
+        playBtn.setTextSize(39);
         playBtn.setTextColor(Color.WHITE);
         playBtn.setBackgroundColor(0x66000000);
         playBtn.setVisibility(View.GONE);
@@ -152,9 +152,9 @@ public class ViewerActivity extends Activity {
         ImageButton back = iconBtn(R.drawable.ic_back, "Regresar");
         back.setOnClickListener(v -> finishAnimated());
         topBar.addView(back);
-        caption = new TextView(this);
+        caption = new OutlineTextView(this);
         caption.setTextColor(0xFFAAAAAA);
-        caption.setTextSize(13);
+        caption.setTextSize(22);
         caption.setSingleLine(true);
         caption.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         topBar.addView(caption, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -179,11 +179,10 @@ public class ViewerActivity extends Activity {
         root.addView(topBar, tlp);
 
         // ★ de favorito debajo de la barra, a la izquierda (captura LG).
-        favStar = new TextView(this);
+        favStar = new OutlineTextView(this);
         favStar.setText("☆");
         favStar.setTextColor(Color.WHITE);
-        favStar.setTextSize(34);
-        favStar.setShadowLayer(6, 1, 1, 0xAA000000);
+        favStar.setTextSize(39);
         favStar.setPadding(dp(14), dp(4), dp(14), dp(8));
         favStar.setOnClickListener(v -> toggleFavorite());
         FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
@@ -212,7 +211,7 @@ public class ViewerActivity extends Activity {
         bottomBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         saveRotBtn = barBtn("GUARDAR");
         saveRotBtn.setTextColor(0xFF0FB5A3);
-        saveRotBtn.setTextSize(16);
+        saveRotBtn.setTextSize(25);
         saveRotBtn.setVisibility(View.GONE);
         saveRotBtn.setOnClickListener(v -> saveRotation(null));
         bottomBar.addView(saveRotBtn);
@@ -227,6 +226,7 @@ public class ViewerActivity extends Activity {
                     in.getSystemWindowInsetBottom() + dp(4));
             return in;
         });
+        Fonts.apply(root); // v26: Olde English en toda la app
         setContentView(root);
     }
 
@@ -441,36 +441,18 @@ public class ViewerActivity extends Activity {
         startActivity(Intent.createChooser(i, "Compartir"));
     }
 
-    private boolean pendingDeletePermanent = false;
-
     private void delete() {
-        boolean permanent = MainActivity.deletePermanent(this);
+        // v25: Borrar siempre a la papelera del sistema, con la
+        // confirmación manual de Android.
         new AlertDialog.Builder(this, R.style.DialogAnimTheme)
-                .setTitle(permanent ? "Eliminar permanentemente" : "Eliminar")
-                .setMessage(permanent
-                        ? "¿Eliminar \"" + cur().name + "\" PERMANENTEMENTE? No se podrá restaurar."
-                        : "¿Eliminar \"" + cur().name + "\"?")
+                .setTitle("Eliminar")
+                .setMessage("¿Eliminar \"" + cur().name + "\"?")
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Eliminar", (d, w) -> {
-                    pendingDeletePermanent = permanent;
-                    if (Ops.canManageMedia(this)) {
-                        // v18: con «administrar medios» no hay diálogo
-                        // de consentimiento del sistema.
-                        Media.Item it = cur();
-                        Ops.deleteDirect(this,
-                                java.util.Collections.singletonList(it), permanent,
-                                (ok, fail, err) -> {
-                                    if (fail == 0) onActivityResult(42, RESULT_OK, null);
-                                    else Ops.toastResult(this, "Eliminado", ok, fail, err);
-                                });
-                        return;
-                    }
                     try {
-                        PendingIntent pi = permanent
-                                ? MediaStore.createDeleteRequest(getContentResolver(),
-                                        java.util.Collections.singletonList(cur().uri))
-                                : MediaStore.createTrashRequest(getContentResolver(),
-                                        java.util.Collections.singletonList(cur().uri), true);
+                        PendingIntent pi = MediaStore.createTrashRequest(
+                                getContentResolver(),
+                                java.util.Collections.singletonList(cur().uri), true);
                         startIntentSenderForResult(pi.getIntentSender(), 42, null, 0, 0, 0);
                     } catch (Exception e) {
                         Toast.makeText(this, "No se pudo borrar: " + e.getMessage(),
@@ -497,9 +479,7 @@ public class ViewerActivity extends Activity {
         if (req == 42 && res == RESULT_OK) {
             Media.dataDirty = true;
             bmpCache.clear();
-            Toast.makeText(this, pendingDeletePermanent
-                    ? "Eliminado permanentemente" : "Eliminado",
-                    Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Eliminado", Toast.LENGTH_SHORT).show();
             // v12: transición al eliminar: la hoja se encoge y desvanece
             // (~300 ms) y la siguiente entra deslizándose.
             pageAnimating = true;
@@ -537,10 +517,10 @@ public class ViewerActivity extends Activity {
         menu.setBackgroundColor(Color.WHITE);
         menu.setElevation(dp(8));
         for (int i = 0; i < opts.length; i++) {
-            TextView row = new TextView(this);
+            TextView row = new OutlineTextView(this);
             row.setText(opts[i]);
             row.setTextColor(0xFF111111);
-            row.setTextSize(19);
+            row.setTextSize(30);
             row.setPadding(dp(20), dp(16), dp(20), dp(16));
             final int idx = i;
             row.setOnClickListener(v -> {
@@ -556,6 +536,7 @@ public class ViewerActivity extends Activity {
             }
         }
         int w = (int) (getResources().getDisplayMetrics().widthPixels * 0.72f);
+        Fonts.applyRed(menu); // v31: recuadro blanco, rojo
         popup = new PopupWindow(menu, w, ViewGroup.LayoutParams.WRAP_CONTENT, true);
         popup.setAnimationStyle(R.style.PopupAnim);
         popup.setOutsideTouchable(true);

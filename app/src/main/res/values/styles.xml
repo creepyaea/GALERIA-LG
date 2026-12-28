@@ -1,20 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- v26: fuente Olde English de Tadeo en toda la app. -->
+    <!-- v31: letra más grande, NEGRA en general; rojo solo en diálogos blancos. -->
+    <style name="OldeTextView" parent="@android:style/Widget.Material.TextView">
+        <item name="android:fontFamily">@font/olde_english</item>
+        <item name="android:textSize">25sp</item>
+        <item name="android:textColor">#000000</item>
+    </style>
+    <style name="OldeButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:fontFamily">@font/olde_english</item>
+        <item name="android:textSize">24sp</item>
+        <item name="android:textColor">#000000</item>
+    </style>
+    <style name="OldeEditText" parent="@android:style/Widget.Material.EditText">
+        <item name="android:fontFamily">@font/olde_english</item>
+        <item name="android:textSize">25sp</item>
+        <item name="android:textColor">#000000</item>
+    </style>
+    <style name="OldeSwitch" parent="@android:style/Widget.Material.CompoundButton.Switch">
+        <item name="android:fontFamily">@font/olde_english</item>
+    </style>
     <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#FFFFFF</item>
         <item name="android:statusBarColor">#42577A</item>
         <item name="android:navigationBarColor">#42577A</item>
         <item name="android:colorAccent">#42577A</item>
-        <item name="android:textColorPrimary">#111111</item>
-        <item name="android:textColorSecondary">#666666</item>
-        <item name="android:fontFamily">sans</item>
+        <item name="android:textColorPrimary">#000000</item>
+        <item name="android:textColorSecondary">#000000</item>
+        <item name="android:fontFamily">@font/olde_english</item>
+        <item name="android:textViewStyle">@style/OldeTextView</item>
+        <item name="android:buttonStyle">@style/OldeButton</item>
+        <item name="android:editTextStyle">@style/OldeEditText</item>
+        <item name="android:switchStyle">@style/OldeSwitch</item>
     </style>
     <style name="PopupAnim">
         <item name="android:windowEnterAnimation">@anim/popup_enter</item>
         <item name="android:windowExitAnimation">@anim/popup_exit</item>
     </style>
+    <style name="OldeDialogTextView" parent="@style/OldeTextView">
+        <item name="android:textColor">#FF1A1A</item>
+    </style>
+    <style name="OldeDialogButton" parent="@style/OldeButton">
+        <item name="android:textColor">#FF1A1A</item>
+    </style>
+    <style name="OldeDialogEditText" parent="@style/OldeEditText">
+        <item name="android:textColor">#FF1A1A</item>
+    </style>
     <style name="DialogAnimTheme" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:windowAnimationStyle">@style/DialogAnim</item>
+        <item name="android:fontFamily">@font/olde_english</item>
+        <item name="android:textColorPrimary">#FF1A1A</item>
+        <item name="android:textColorSecondary">#FF1A1A</item>
+        <item name="android:textViewStyle">@style/OldeDialogTextView</item>
+        <item name="android:buttonStyle">@style/OldeDialogButton</item>
+        <item name="android:editTextStyle">@style/OldeDialogEditText</item>
+        <item name="android:switchStyle">@style/OldeSwitch</item>
     </style>
     <style name="DialogAnim">
         <item name="android:windowEnterAnimation">@anim/dialog_enter</item>

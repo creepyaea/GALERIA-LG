@@ -39,7 +39,7 @@ public final class Ops {
     private Ops() {}
 
     public static final int REQ_WRITE_RENAME = 72;
-    public static final int REQ_TRASH_AFTER_COPY = 73;
+    public static final int REQ_DELETE_AFTER_COPY = 73; // v25: eliminar originales al mover
     public static final int REQ_SAF_TREE = 74; // v21 autorización de carpeta
     public static final int REQ_WRITE_ALBUM_RENAME = 75; // v23 renombrar álbum
 
@@ -76,7 +76,7 @@ public final class Ops {
     }
 
     private static void showProgressNow(Activity a, String verb, int total) {
-        {
+        try {
             hideProgress();
             LinearLayout col = new LinearLayout(a);
             col.setOrientation(LinearLayout.VERTICAL);
@@ -88,17 +88,17 @@ public final class Ops {
             spin.getIndeterminateDrawable().setColorFilter(
                     0xFF0FB5A3, android.graphics.PorterDuff.Mode.SRC_IN);
             col.addView(spin, new LinearLayout.LayoutParams(dp(a, 56), dp(a, 56)));
-            progressLabel = new TextView(a);
+            progressLabel = new OutlineTextView(a);
             progressLabel.setTextColor(Color.BLACK);
-            progressLabel.setTextSize(17);
+            progressLabel.setTextSize(26);
             progressLabel.setGravity(Gravity.CENTER);
             progressLabel.setPadding(0, dp(a, 16), 0, 0);
             col.addView(progressLabel);
             progressDlg = new AlertDialog.Builder(a, R.style.DialogAnimTheme)
                     .setView(col).setCancelable(false).create();
             updateProgress(verb, 0, total);
-            if (!a.isFinishing() && !a.isDestroyed()) progressDlg.show();
-        }
+            if (!a.isFinishing() && !a.isDestroyed()) progressDlg.show(); Fonts.apply(progressDlg); // v31 rojo en recuadro blanco
+        } catch (Throwable ignored) { progressDlg = null; progressLabel = null; }
     }
 
     public static void updateProgress(String verb, int doneCount, int total) {
@@ -122,11 +122,11 @@ public final class Ops {
         col.setBackgroundColor(Color.WHITE);
         col.setPadding(dp(a, 26), dp(a, 22), dp(a, 26), dp(a, 10));
 
-        TextView title = new TextView(a);
+        TextView title = new OutlineTextView(a);
         title.setText("Detalles");
         title.setTextColor(Color.BLACK);
-        title.setTextSize(22);
-        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextSize(34);
+        title.setTypeface(Fonts.bold(a));
         col.addView(title);
 
         String name = it.name == null ? "" : it.name;
@@ -150,27 +150,27 @@ public final class Ops {
         if (!rel.isEmpty() && !rel.endsWith("/")) rel += "/";
         sb.append("\nRuta : /storage/emulated/0/").append(rel).append(name);
 
-        TextView body = new TextView(a);
+        TextView body = new OutlineTextView(a);
         body.setText(sb.toString());
         body.setTextColor(Color.BLACK);
-        body.setTextSize(17);
+        body.setTextSize(26);
         body.setLineSpacing(0, 1.25f);
         col.addView(body);
 
         AlertDialog dlg = new AlertDialog.Builder(a, R.style.DialogAnimTheme)
                 .setView(col).create();
-        TextView ok = new TextView(a);
+        TextView ok = new OutlineTextView(a);
         ok.setText("OK");
         ok.setTextColor(MainActivity.SLATE);
-        ok.setTextSize(17);
-        ok.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        ok.setTextSize(26);
+        ok.setTypeface(Fonts.bold(a));
         ok.setGravity(Gravity.END);
         ok.setPadding(dp(a, 16), dp(a, 14), dp(a, 6), dp(a, 10));
         ok.setOnClickListener(v -> dlg.dismiss());
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         col.addView(ok, lp);
-        dlg.show();
+        dlg.show(); Fonts.apply(dlg); // v31 rojo en recuadro blanco
     }
 
     private static String fmtSizeLg(long bytes) {
@@ -236,7 +236,7 @@ public final class Ops {
         return "Android no permite guardar " + (it.video ? "videos" : "fotos")
                 + " en la carpeta " + carpeta + " (" + destPath + "). "
                 + "Elige otro álbum destino. No se creó ningún álbum nuevo "
-                + "y el original quedó intacto: " + it.name;
+                + "y el original quedó intacto: " + safeName(it);
     }
 
     private static String canonicalPrimary(String seg) {
@@ -288,7 +288,15 @@ public final class Ops {
         return null;
     }
 
-    private static String errText(Exception e) {
+    /** Nombre seguro: en Download DISPLAY_NAME puede venir nulo y
+     *  String.join con un nulo lanzaba NullPointerException en el hilo
+     *  de copia, cerrando la app al mover desde Download (v30). */
+    static String safeName(Media.Item it) {
+        return it == null || it.name == null || it.name.trim().isEmpty()
+                ? "archivo sin nombre" : it.name;
+    }
+
+    private static String errText(Throwable e) {
         String m = e.getMessage();
         String tipo = e.getClass().getSimpleName();
         if (e instanceof SecurityException)
@@ -340,22 +348,30 @@ public final class Ops {
                                 String verb, Uri safTree, CopyDone done) {
         showProgress(a, verb, items.size());
         new Thread(() -> {
+          try {
             List<Media.Item> copied = new ArrayList<>();
             List<String> failedNames = new ArrayList<>();
             int fail = 0, n = 0;
             String[] firstErr = {null};
             for (Media.Item it : items) {
                 String err;
-                if (allowedForType(it.video, dest)) {
-                    err = copyOne(a, it, dest);
-                } else if (safTree != null) {
-                    err = copyOneSaf(a, it, dest, safTree);
-                } else {
-                    err = "No autorizaste la carpeta " + dest
-                            + "; el original quedó intacto: " + it.name;
+                try {
+                    if (it == null || it.uri == null) {
+                        err = "elemento sin ruta válida en Download u otra carpeta";
+                    } else if (allowedForType(it.video, dest)) {
+                        err = copyOne(a, it, dest);
+                    } else if (safTree != null) {
+                        err = copyOneSaf(a, it, dest, safTree);
+                    } else {
+                        err = "No autorizaste la carpeta " + dest
+                                + "; el original quedó intacto: " + safeName(it);
+                    }
+                } catch (Throwable t) {
+                    // Nunca cerrar la app: el motivo va en el diálogo.
+                    err = errText(t) + " [destino: " + dest + "]";
                 }
                 if (err == null) copied.add(it);
-                else { fail++; failedNames.add(it.name);
+                else { fail++; failedNames.add(safeName(it));
                     if (firstErr[0] == null) firstErr[0] = err; }
                 updateProgress(verb, ++n, items.size());
             }
@@ -365,7 +381,18 @@ public final class Ops {
                 errOut = errOut + "\nNo se pudieron completar (" + f + "): "
                         + String.join(", ", failedNames);
             final String errFinal = errOut;
-            a.runOnUiThread(() -> { hideProgress(); done.done(copied, f, errFinal); });
+            a.runOnUiThread(() -> {
+                hideProgress();
+                try { done.done(copied, f, errFinal); }
+                catch (Throwable t) { toastResult(a, verb, copied.size(), Math.max(f,1), errText(t)); }
+            });
+          } catch (Throwable t) {
+            a.runOnUiThread(() -> {
+                hideProgress();
+                try { done.done(new ArrayList<>(), items.size(), errText(t)); }
+                catch (Throwable ignored) { toastResult(a, verb, 0, items.size(), errText(t)); }
+            });
+          }
         }).start();
     }
 
@@ -660,7 +687,7 @@ public final class Ops {
                         new String[]{mime}, null);
             } catch (Exception ignored) {}
             return null;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             if (doc != null) {
                 try { DocumentsContract.deleteDocument(a.getContentResolver(), doc); }
                 catch (Exception ignored) {}
@@ -739,7 +766,7 @@ public final class Ops {
                 } catch (Exception ignored) {}
             }
             return null;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             // No dejar filas IS_PENDING huérfanas invisibles.
             if (dest != null) {
                 try { a.getContentResolver().delete(dest, null, null); }
@@ -787,6 +814,7 @@ public final class Ops {
      * elemento falla, su original NO se elimina.
      */
     public static void moveItems(Activity a, List<Media.Item> items, String destPath, Done done) {
+        if (items == null || items.isEmpty()) { done.done(0, 0, null); return; }
         List<Media.Item> todo = new ArrayList<>();
         int already = 0;
         for (Media.Item it : items) {
@@ -807,67 +835,33 @@ public final class Ops {
         });
     }
 
-    /** true si el usuario concedió "administrar medios" (MANAGE_MEDIA). */
-    public static boolean canManageMedia(Activity a) {
-        try { return MediaStore.canManageMedia(a); }
-        catch (Exception e) { return false; }
-    }
-
     /**
-     * Borrado directo (solo con MANAGE_MEDIA concedido): sin diálogo de
-     * consentimiento por operación. Papelera = IS_TRASHED; permanente =
-     * delete. Corre fuera del hilo UI con el círculo girando.
+     * Explicación breve (una vez) + diálogo de consentimiento de Android.
+     * v25: los originales se ELIMINAN con createDeleteRequest. Antes se
+     * mandaban a la papelera (createTrashRequest) y el diálogo del
+     * sistema decía «mover a la papelera», mensaje falso al mover: la
+     * copia ya está en el destino y lo que falta es quitar el original.
+     * Aplica a todo Mover (cuadrícula, visor y destino SAF), porque
+     * todos pasan por moveItems(). Borrar normal sigue a la papelera.
      */
-    public static void deleteDirect(Activity a, List<Media.Item> items,
-                                    boolean permanent, Done done) {
-        showProgress(a, "Eliminando", items.size());
-        new Thread(() -> {
-            int ok = 0, fail = 0, n = 0;
-            String[] firstErr = {null};
-            for (Media.Item it : items) {
-                try {
-                    int r;
-                    if (permanent) {
-                        r = a.getContentResolver().delete(it.uri, null, null);
-                    } else {
-                        ContentValues cv = new ContentValues();
-                        cv.put(MediaStore.MediaColumns.IS_TRASHED, 1);
-                        r = a.getContentResolver().update(it.uri, cv, null, null);
-                    }
-                    if (r > 0) ok++;
-                    else { fail++; if (firstErr[0] == null)
-                        firstErr[0] = "MediaStore no eliminó " + it.name; }
-                } catch (Exception e) {
-                    fail++; if (firstErr[0] == null) firstErr[0] = errText(e);
-                }
-                updateProgress("Eliminando", ++n, items.size());
-            }
-            int o = ok, f = fail;
-            a.runOnUiThread(() -> { hideProgress(); done.done(o, f, firstErr[0]); });
-        }).start();
-    }
-
-    /** Explicación breve (una vez) + diálogo de consentimiento de Android. */
     private static void askDeleteOriginals(Activity a, List<Media.Item> copied) {
-        if (canManageMedia(a)) {
-            // Con MANAGE_MEDIA no hace falta el diálogo de Android.
-            List<Media.Item> it2 = pendingItems; Done d = pendingDone;
-            pendingItems = null; pendingDone = null;
-            deleteDirect(a, copied, MainActivity.deletePermanent(a),
-                    (ok, fail, err) -> { if (d != null) d.done(ok, fail,
-                            err != null ? err + "; quedan duplicados" : null); });
-            return;
-        }
         Runnable launch = () -> {
             List<Uri> uris = new ArrayList<>();
-            for (Media.Item it : copied) uris.add(it.uri);
+            for (Media.Item it : copied)
+                if (it != null && it.uri != null && !uris.contains(it.uri)) uris.add(it.uri);
+            if (uris.isEmpty()) {
+                List<Media.Item> it2 = pendingItems; Done d = pendingDone;
+                pendingItems = null; pendingDone = null;
+                if (d != null) d.done(0, copied.size(),
+                        "se copió al destino pero los originales no tienen ruta válida; quedan duplicados");
+                return;
+            }
             try {
-                PendingIntent pi = MainActivity.deletePermanent(a)
-                        ? MediaStore.createDeleteRequest(a.getContentResolver(), uris)
-                        : MediaStore.createTrashRequest(a.getContentResolver(), uris, true);
+                PendingIntent pi = MediaStore.createDeleteRequest(
+                        a.getContentResolver(), uris);
                 a.startIntentSenderForResult(pi.getIntentSender(),
-                        REQ_TRASH_AFTER_COPY, null, 0, 0, 0);
-            } catch (Exception e) {
+                        REQ_DELETE_AFTER_COPY, null, 0, 0, 0);
+            } catch (Throwable e) {
                 List<Media.Item> it2 = pendingItems; Done d = pendingDone;
                 pendingItems = null; pendingDone = null;
                 if (d != null) d.done(0, it2 == null ? copied.size() : it2.size(),
@@ -877,14 +871,15 @@ public final class Ops {
             }
         };
         boolean explained = MainActivity.prefs(a)
-                .getBoolean("moveConsentExplained", false);
+                .getBoolean("moveDeleteConsentExplained", false);
         if (explained) { launch.run(); return; }
         new AlertDialog.Builder(a, R.style.DialogAnimTheme)
-                .setTitle("Permiso de Android")
-                .setMessage("Android te pedirá permiso para completar el "
-                        + "movimiento: las copias ya están en el destino y "
-                        + "falta eliminar los originales. Toca Permitir en "
-                        + "el diálogo siguiente.")
+                .setTitle("Completar el movimiento")
+                .setMessage("Las copias ya están en el álbum destino. "
+                        + "Android te pedirá confirmar la eliminación de "
+                        + "los originales para completar el movimiento "
+                        + "(no van a la papelera). Toca Permitir en el "
+                        + "diálogo siguiente.")
                 .setNegativeButton("Cancelar", (d, w) -> {
                     List<Media.Item> it2 = pendingItems; Done dn = pendingDone;
                     pendingItems = null; pendingDone = null;
@@ -894,7 +889,7 @@ public final class Ops {
                 })
                 .setPositiveButton("Continuar", (d, w) -> {
                     MainActivity.prefs(a).edit()
-                            .putBoolean("moveConsentExplained", true).apply();
+                            .putBoolean("moveDeleteConsentExplained", true).apply();
                     launch.run();
                 })
                 .setCancelable(false)
@@ -962,16 +957,16 @@ public final class Ops {
         col.setBackgroundColor(Color.WHITE);
         col.setPadding(dp(a, 26), dp(a, 22), dp(a, 26), dp(a, 10));
 
-        TextView titleTv = new TextView(a);
+        TextView titleTv = new OutlineTextView(a);
         titleTv.setText("Renombrar");
         titleTv.setTextColor(Color.BLACK);
-        titleTv.setTextSize(22);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setTextSize(34);
+        titleTv.setTypeface(Fonts.bold(a));
         col.addView(titleTv);
 
         EditText input = new EditText(a);
         input.setSingleLine(true);
-        input.setTextSize(19);
+        input.setTextSize(30);
         input.setTextColor(Color.BLACK);
         GradientDrawable border = new GradientDrawable();
         border.setColor(Color.WHITE);
@@ -1017,16 +1012,16 @@ public final class Ops {
                                 .SOFT_INPUT_STATE_ALWAYS_VISIBLE);
             }
         });
-        dlg.show();
+        dlg.show(); Fonts.apply(dlg); // v31 rojo en recuadro blanco
     }
 
     private static TextView slateCaps(Activity a, String t,
                                       android.view.View.OnClickListener l) {
-        TextView b = new TextView(a);
+        TextView b = new OutlineTextView(a);
         b.setText(t);
         b.setTextColor(MainActivity.SLATE);
-        b.setTextSize(15);
-        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextSize(25);
+        b.setTypeface(Fonts.bold(a));
         b.setGravity(Gravity.CENTER);
         b.setPadding(dp(a, 14), dp(a, 12), dp(a, 14), dp(a, 12));
         b.setOnClickListener(l);
@@ -1331,7 +1326,7 @@ public final class Ops {
                         consentPaths.put(it.uri.toString(), newPath);
                     } else {
                         fail++;
-                        failed.add(it.name);
+                        failed.add(safeName(it));
                         if (firstErr[0] == null) firstErr[0] = err;
                     }
                     updateProgress("Renombrando", ++n, totalItems);
@@ -1500,7 +1495,7 @@ public final class Ops {
                     if (err == null) ok++;
                     else {
                         fail++;
-                        failed.add(it.name);
+                        failed.add(safeName(it));
                         if (firstErr[0] == null) firstErr[0] = err;
                     }
                     updateProgress("Renombrando", ++n, items.size());
@@ -1518,13 +1513,13 @@ public final class Ops {
             }).start();
             return true;
         }
-        if (req != REQ_WRITE_RENAME && req != REQ_TRASH_AFTER_COPY) return false;
+        if (req != REQ_WRITE_RENAME && req != REQ_DELETE_AFTER_COPY) return false;
         List<Media.Item> items = pendingItems;
         Done done = pendingDone;
         String newName = pendingNewName;
         pendingItems = null; pendingDone = null; pendingDestPath = null; pendingNewName = null;
         if (items == null || done == null) return true;
-        if (req == REQ_TRASH_AFTER_COPY) {
+        if (req == REQ_DELETE_AFTER_COPY) {
             if (res == Activity.RESULT_OK) done.done(items.size(), 0, null);
             else done.done(0, items.size(),
                     "se copió al destino pero no autorizaste el permiso de "
@@ -1563,15 +1558,16 @@ public final class Ops {
                 : "No se pudo completar la operación.\n\n")
                 + "Motivo: " + (error != null ? error : "error desconocido")
                 + "\n\nSi sigue fallando, revisa en Ajustes → PERMISOS "
-                + "el acceso completo a fotos y videos y la opción "
-                + "«Permitir administrar medios».";
+                + "el acceso completo a fotos y videos.";
         Runnable show = () -> {
             if (a.isFinishing() || a.isDestroyed()) return;
+            try {
             new AlertDialog.Builder(a, R.style.DialogAnimTheme)
                     .setTitle("No se pudo completar")
                     .setMessage(msg)
                     .setPositiveButton("OK", null)
                     .show();
+            } catch (Throwable ignored) {}
         };
         if (Looper.myLooper() == Looper.getMainLooper()) show.run();
         else a.runOnUiThread(show);

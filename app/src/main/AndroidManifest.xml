@@ -5,10 +5,8 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
     <uses-permission android:name="android.permission.SET_WALLPAPER"/>
-    <!-- v18: permiso especial de galerías; se concede en Ajustes del
-         sistema (ACTION_REQUEST_MANAGE_MEDIA), no con el diálogo normal.
-         Con él, mover/eliminar no pide confirmación por operación. -->
-    <uses-permission android:name="android.permission.MANAGE_MEDIA"/>
+    <!-- v25: sin MANAGE_MEDIA; mover/eliminar se autoriza manualmente
+         en el diálogo de Android (y SAF «Autorizar todo» para carpetas). -->
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"

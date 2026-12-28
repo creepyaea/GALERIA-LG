@@ -56,7 +56,7 @@ public class CropActivity extends Activity {
     private Button textBtn(String text, int color) {
         Button btn = new Button(this);
         btn.setText(text);
-        btn.setTextSize(15);
+        btn.setTextSize(25);
         btn.setTextColor(color);
         btn.setBackgroundColor(Color.TRANSPARENT);
         btn.setAllCaps(true);
@@ -77,10 +77,10 @@ public class CropActivity extends Activity {
         Button cancel = textBtn("Cancelar", Color.WHITE);
         cancel.setOnClickListener(v -> finishAnimated());
         top.addView(cancel);
-        TextView title = new TextView(this);
+        TextView title = new OutlineTextView(this);
         title.setText("Recortar");
         title.setTextColor(Color.WHITE);
-        title.setTextSize(18);
+        title.setTextSize(27);
         title.setGravity(Gravity.CENTER);
         top.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -103,7 +103,7 @@ public class CropActivity extends Activity {
         for (int i = 0; i < labels.length; i++) {
             Button btn = textBtn(labels[i], Color.WHITE);
             btn.setAllCaps(false);
-            btn.setTextSize(15);
+            btn.setTextSize(25);
             final int idx = i;
             btn.setOnClickListener(v -> selectAspect(idx));
             aspectBtns[i] = btn;
@@ -119,6 +119,7 @@ public class CropActivity extends Activity {
                     in.getSystemWindowInsetBottom() + dp(14));
             return in;
         });
+        Fonts.apply(root); // v26: Olde English en toda la app
         setContentView(root);
     }
 

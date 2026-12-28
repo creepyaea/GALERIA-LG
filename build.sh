@@ -19,12 +19,17 @@ if [ -d assets-b64 ]; then
     if [ ! -f "$dest" ]; then mkdir -p "$(dirname "$dest")"; base64 -d "$f" > "$dest"; fi
   done)
 fi
+# Fuente Olde English (binaria, en assets-b64/font/) también como asset.
+if [ ! -f app/src/main/assets/fonts/OldeEnglish.ttf ] && [ -f assets-b64/font/olde_english.ttf.b64 ]; then
+  mkdir -p app/src/main/assets/fonts
+  base64 -d assets-b64/font/olde_english.ttf.b64 > app/src/main/assets/fonts/OldeEnglish.ttf
+fi
 
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
-  --java "$OUT/gen" --min-sdk-version 33 --target-sdk-version 36 \
-  --version-code 24 --version-name 24.0 "$OUT/res.zip"
+  --java "$OUT/gen" -A app/src/main/assets --min-sdk-version 33 --target-sdk-version 36 \
+  --version-code 32 --version-name 32.0 "$OUT/res.zip"
 
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 \
@@ -47,5 +52,5 @@ fi
 "$BT/apksigner" verify --verbose Galeria.apk > "$OUT/verify.txt"; head -5 "$OUT/verify.txt"
 "$BT/aapt2" dump badging Galeria.apk > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
 cp Galeria.apk GaleriaLG-Android16.apk
-cp Galeria.apk GaleriaLG-v24.apk
-ls -lh Galeria.apk GaleriaLG-Android16.apk GaleriaLG-v24.apk
+cp Galeria.apk GaleriaLG-v32.apk
+ls -lh Galeria.apk GaleriaLG-Android16.apk GaleriaLG-v32.apk
