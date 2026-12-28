@@ -3,6 +3,39 @@
 Recreación desde cero, con código Java original, de la Galería LG de la era
 Android 5 (LG Leon), adaptada a **Android 16 (API 36)**, mínimo **Android 13
 (API 33)**. Paquete `com.creepyaea.lggallery`.
+La **v24** agrega en el visor los botones de **girar a la izquierda
+(↺), recortar y girar a la derecha (↻)** en una barra inferior negra
+(iconos blancos estilo LG; la barra se esconde/muestra con el toque como
+la superior). Girar una foto la rota 90° por toque con animación y
+muestra **GUARDAR**; al salir o cambiar de foto con rotación pendiente
+pregunta «¿Guardar la rotación?» (Guardar/Descartar/Cancelar). En video
+el giro es solo de la vista y el botón de recortar se oculta.
+**Recortar** abre un editor negro (CANCELAR · Recortar · GUARDAR) con
+rectángulo arrastrable por esquinas/bordes/interior, cuadrícula de
+tercios, oscurecido exterior y proporciones Libre / 1:1 / 4:3 / 16:9 /
+Original; el recorte se aplica a resolución completa orientada por EXIF
+(tope 8192 px por lado). Guardar (giro o recorte) sobrescribe el
+original conservando nombre y formato (JPEG calidad 95, PNG sigue PNG,
+WebP sigue WebP) y actualiza dimensiones/tamaño/fecha: escritura
+directa, consentimiento `createWriteRequest` si Android lo exige, o SAF
+con la autorización guardada («Autorizar todo»); si nada de eso deja,
+guarda una copia en el mismo álbum con sufijo `_girada`/`_recortada` y
+lo dice claramente en el aviso.
+La **v23** agrega **Renombrar** como en las fotos de Tadeo: presión larga
+en un álbum abre el menú con título del álbum y opciones Compartir /
+Borrar / **Renombrar** / Detalles; presión larga en una foto o video
+dentro del álbum abre el menú con el nombre sin extensión y opciones
+Compartir / Borrar / Bloquear / **Renombrar** / Detalles (la selección
+múltiple sigue en la barra superior y en el menú ⋮ del álbum). El
+diálogo Renombrar es como el de Nuevo álbum (nombre actual seleccionado,
+borde turquesa, CANCELAR/GUARDAR), conserva la extensión, valida
+caracteres y duplicados sin cerrarse. Archivo: MediaStore con
+consentimiento de Android y, si la carpeta no lo permite, SAF con la
+autorización guardada («Autorizar todo»). Álbum: renombra la carpeta
+(gemelos Pictures/X y Movies/X incluidos) vía SAF cuando hay
+autorización que cubre la carpeta padre, o en lote por MediaStore con
+un solo consentimiento y círculo girando n de N; oculto/preferido pasan
+al id nuevo. El Renombrar del visor usa el mismo diálogo y flujo.
 La **v22** pone la imagen que envió Tadeo (GALERIA vertical, recurso
 `drawable-nodpi/placeholder_galeria.jpg`, 666×720) llenando el recuadro
 de relleno en Álbumes, dentro de cada álbum y en «Seleccione el

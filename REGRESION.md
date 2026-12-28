@@ -4,6 +4,22 @@ Lista de problemas reportados por Tadeo con la ruta exacta que los dispara.
 Un punto solo se marca cerrado cuando Tadeo lo confirma en su teléfono;
 que compile no lo cierra. Recheck de toda la lista antes de cada entrega.
 
+Estado al entregar v23 (2026-12-28): Tadeo pidió agregar Renombrar al
+seleccionar álbumes o fotos/videos, con fotos de los menús LG. v23:
+presión larga en álbum = menú título/Compartir/Borrar/Renombrar/
+Detalles; presión larga en foto/video = menú nombre sin extensión/
+Compartir/Borrar/Bloquear/Renombrar/Detalles (ya no entra a selección
+GENERICO; la selección múltiple sigue en barra superior y ⋮ del
+álbum). Diálogo Renombrar estilo Nuevo álbum, extensión conservada,
+validación y duplicados sin cerrar. Archivo por MediaStore +
+consentimiento, respaldo SAF con autorización guardada. Álbum renombra
+carpeta(s) gemelas vía SAF si la autorización cubre la padre, o lote
+MediaStore con un consentimiento y spinner n de N; referencias
+oculto/preferido al bucketId nuevo. Visor usa el mismo flujo. Probar:
+renombrar foto, video, álbum normal, álbum con gemelos, álbum en
+SECCIONES, álbum Download, nombre duplicado e inválido. Todo sigue
+ABIERTO hasta su prueba.
+
 Estado al entregar v22 (2026-12-28): Tadeo probó v21: «ya quedó
 mejor», pero Download sigue sin funcionar y en carpetas normales el
 gestor de Xiaomi pide autorizar carpeta; pidió poner su imagen
@@ -128,6 +144,15 @@ su prueba en dispositivo, salvo lo que él ya confirmó en mensajes previos.
 - [ ] Borrar álbumes con selección azul 60% + ✓ como Mover/Copiar (v12).
 
 ## Cambios pedidos (verificar que estén y no rompan lo demás)
+- [ ] v24: botones girar izquierda/derecha y recortar en el visor.
+  Probar: girar foto 90°/180°/360° y GUARDAR (debe quedar girada en la
+  cuadrícula, mismo nombre); salir/cambiar de foto con rotación
+  pendiente (pregunta Guardar/Descartar); recortar libre y 1:1/4:3/
+  16:9/Original arrastrando esquinas (guardado sobre el original,
+  resolución completa); foto vertical con EXIF; álbum en SECCIONES
+  (consentimiento o SAF); cancelar consentimiento (copia _girada/
+  _recortada en el mismo álbum y aviso claro); video: gira la vista y
+  no aparece recortar.
 - [ ] v15: «Dispositivos cercanos» eliminado del cajón (y su sección
   SERVICIO, pantalla y referencias en Ayuda). Cajón: Álbumes, Videos,
   Favoritos.

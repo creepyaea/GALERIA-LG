@@ -7,6 +7,8 @@ import android.content.ContentValues;
 import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Looper;
 import android.provider.DocumentsContract;
@@ -39,6 +41,7 @@ public final class Ops {
     public static final int REQ_WRITE_RENAME = 72;
     public static final int REQ_TRASH_AFTER_COPY = 73;
     public static final int REQ_SAF_TREE = 74; // v21 autorización de carpeta
+    public static final int REQ_WRITE_ALBUM_RENAME = 75; // v23 renombrar álbum
 
     /** error: motivo real del primer fallo (en español), o null si no hubo. */
     public interface Done { void done(int ok, int fail, String error); }
@@ -371,6 +374,14 @@ public final class Ops {
     private static String pendingSafDest;
     private static String pendingSafVerb;
     private static CopyDone pendingSafDone;
+    // v23: renombrar archivo/álbum también puede continuar por SAF.
+    private static Media.Item pendingSafRenameItem;
+    private static String pendingSafRenameName;
+    private static Done pendingSafRenameDone;
+    private static Media.Album pendingSafAlbum;
+    private static boolean safAlbumReasked;
+    private static String pendingSafAlbumName;
+    private static Done pendingSafAlbumDone;
 
     /**
      * Explicación en español y selector de carpeta de Android.
@@ -422,8 +433,78 @@ public final class Ops {
         }
     }
 
-    /** Continúa la copia pendiente con la carpeta autorizada (o sin ella). */
+    /** Continúa la operación pendiente con la carpeta autorizada (o sin ella). */
     private static void finishSaf(Activity a, Uri tree) {
+        if (pendingSafRenameItem != null) {
+            Media.Item it = pendingSafRenameItem;
+            String newName = pendingSafRenameName;
+            Done done = pendingSafRenameDone;
+            pendingSafRenameItem = null; pendingSafRenameName = null;
+            pendingSafRenameDone = null; pendingSafDest = null;
+            if (done == null) return;
+            if (tree == null) {
+                done.done(0, 1, "no autorizaste la carpeta para renombrar "
+                        + it.name + "; el nombre quedó igual");
+                return;
+            }
+            runSafFileRename(a, it, newName, tree, done);
+            return;
+        }
+        if (pendingSafAlbum != null) {
+            Media.Album album = pendingSafAlbum;
+            String newName = pendingSafAlbumName;
+            Done done = pendingSafAlbumDone;
+            pendingSafAlbum = null; pendingSafAlbumName = null;
+            pendingSafAlbumDone = null; pendingSafDest = null;
+            if (done == null) return;
+            if (tree == null) {
+                safAlbumReasked = false;
+                done.done(0, album.count, "no autorizaste la carpeta para "
+                        + "renombrar el álbum " + album.name
+                        + "; el álbum quedó igual");
+                return;
+            }
+            // Autorizar la carpeta del álbum no basta para renombrarla:
+            // hace falta su carpeta padre o todo el almacenamiento.
+            boolean cantRename = false;
+            String reaskDest = null;
+            for (java.util.Map.Entry<String, List<Media.Item>> e
+                    : albumFolders(album).entrySet()) {
+                if (folderNeedsSaf(e.getKey(), e.getValue(), newName)
+                        && !coversParent(tree, e.getKey())
+                        && findGrantForParent(a, parentOf(e.getKey())) == null) {
+                    cantRename = true;
+                    String parent = parentOf(e.getKey());
+                    reaskDest = parent.isEmpty() ? e.getKey() : parent;
+                    break;
+                }
+            }
+            if (cantRename && !safAlbumReasked) {
+                safAlbumReasked = true;
+                pendingSafAlbum = album;
+                pendingSafAlbumName = newName;
+                pendingSafAlbumDone = done;
+                pendingSafDest = reaskDest;
+                final String dest2 = reaskDest;
+                new AlertDialog.Builder(a, R.style.DialogAnimTheme)
+                        .setTitle("Autorizar carpeta")
+                        .setMessage("Para renombrar el álbum hace falta "
+                                + "autorizar su carpeta principal. Toca "
+                                + "\u00abAutorizar todo\u00bb y concede "
+                                + "\u00abAlmacenamiento interno\u00bb una "
+                                + "sola vez.")
+                        .setNegativeButton("Cancelar",
+                                (d, w) -> finishSaf(a, null))
+                        .setPositiveButton("Autorizar todo",
+                                (d, w) -> launchSafPicker(a, dest2, true))
+                        .setCancelable(false)
+                        .show();
+                return;
+            }
+            safAlbumReasked = false;
+            runAlbumRename(a, album, newName, tree, done, true);
+            return;
+        }
         List<Media.Item> items = pendingSafItems;
         String dest = pendingSafDest, verb = pendingSafVerb;
         CopyDone done = pendingSafDone;
@@ -829,48 +910,246 @@ public final class Ops {
         return x.equalsIgnoreCase(y);
     }
 
-    // ---------- Renombrar ----------
-    public static void renameItem(Activity a, Media.Item it, Done done) {
-        String name = it.name == null ? "" : it.name;
-        String base = name, ext = "";
+    // ---------- Renombrar (v23) ----------
+    /** Nombre válido para archivo/álbum; null si está bien, si no el motivo. */
+    public static String validateName(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "Escribe un nombre";
+        String n = raw.trim();
+        if (n.equals(".") || n.equals(".."))
+            return "Ese nombre no es válido";
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            if ("/\\:*?\"<>|".indexOf(c) >= 0 || c < 0x20)
+                return "El nombre no puede llevar / \\ : * ? \" < > |";
+        }
+        if (n.endsWith("."))
+            return "El nombre no puede terminar en punto";
+        return null;
+    }
+
+    private static String baseName(String name) {
+        if (name == null) return "";
         int dot = name.lastIndexOf('.');
-        if (dot > 0) { base = name.substring(0, dot); ext = name.substring(dot); }
-        final String extension = ext;
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    private static String extensionOf(String name) {
+        if (name == null) return "";
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(dot) : "";
+    }
+
+    /** Carpeta del elemento sin diagonal final ("Pictures/X"). */
+    private static String folderOf(Media.Item it) {
+        String rel = it.relativePath == null ? "" : it.relativePath.replace('\\', '/').trim();
+        while (rel.startsWith("/")) rel = rel.substring(1);
+        while (rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
+        return rel;
+    }
+
+    /**
+     * Diálogo "Renombrar" como el de "Nuevo álbum": blanco, campo con el
+     * nombre actual seleccionado y borde turquesa, CANCELAR / GUARDAR
+     * pizarra en mayúsculas. Si el nombre no es válido o ya existe, el
+     * diálogo se queda abierto con el aviso.
+     */
+    private interface RenamePicked { String picked(String name); } // null=ok
+
+    private static void showRenameDialog(Activity a, String initial,
+                                         RenamePicked onSave) {
+        LinearLayout col = new LinearLayout(a);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(Color.WHITE);
+        col.setPadding(dp(a, 26), dp(a, 22), dp(a, 26), dp(a, 10));
+
+        TextView titleTv = new TextView(a);
+        titleTv.setText("Renombrar");
+        titleTv.setTextColor(Color.BLACK);
+        titleTv.setTextSize(22);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        col.addView(titleTv);
+
         EditText input = new EditText(a);
-        input.setText(base);
         input.setSingleLine(true);
-        input.setSelection(base.length());
-        new AlertDialog.Builder(a, R.style.DialogAnimTheme)
-                .setTitle("Renombrar")
-                .setView(input)
-                .setNegativeButton("Cancelar", null)
-                .setPositiveButton("Guardar", (d, w) -> {
-                    String n = input.getText().toString().trim()
-                            .replaceAll("[/\\\\:*?\"<>|]", "");
-                    if (n.isEmpty()) {
-                        Toast.makeText(a, "Escribe un nombre", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    String newName = n.toLowerCase(Locale.US)
-                            .endsWith(extension.toLowerCase(Locale.US)) ? n : n + extension;
-                    String renameErr = tryRename(a, it, newName);
-                    if (renameErr == null) { done.done(1, 0, null); return; }
-                    pendingItems = new ArrayList<>();
-                    pendingItems.add(it);
-                    pendingNewName = newName;
-                    pendingDone = done;
-                    try {
-                        PendingIntent pi = MediaStore.createWriteRequest(
-                                a.getContentResolver(),
-                                java.util.Collections.singletonList(it.uri));
-                        a.startIntentSenderForResult(pi.getIntentSender(),
-                                REQ_WRITE_RENAME, null, 0, 0, 0);
-                    } catch (Exception e) {
-                        pendingItems = null;
-                        done.done(0, 1, "no se pudo pedir el permiso de Android: "
-                                + errText(e));
-                    }
-                }).show();
+        input.setTextSize(19);
+        input.setTextColor(Color.BLACK);
+        GradientDrawable border = new GradientDrawable();
+        border.setColor(Color.WHITE);
+        border.setStroke(dp(a, 2), 0xFF12B5A5); // turquesa de la captura LG
+        border.setCornerRadius(dp(a, 3));
+        input.setBackground(border);
+        input.setPadding(dp(a, 14), dp(a, 12), dp(a, 14), dp(a, 12));
+        input.setText(initial);
+        input.setSelectAllOnFocus(true);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = dp(a, 22);
+        col.addView(input, ilp);
+
+        AlertDialog dlg = new AlertDialog.Builder(a, R.style.DialogAnimTheme)
+                .setView(col).create();
+
+        LinearLayout btns = new LinearLayout(a);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btns.addView(slateCaps(a, "CANCELAR", v -> dlg.dismiss()));
+        btns.addView(slateCaps(a, "GUARDAR", v -> {
+            String err = onSave.picked(input.getText().toString());
+            if (err != null) {
+                Toast.makeText(a, err, Toast.LENGTH_LONG).show();
+                return; // se queda abierto para corregir
+            }
+            dlg.dismiss();
+        }));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(a, 14);
+        col.addView(btns, blp);
+
+        dlg.setOnShowListener(d -> {
+            input.requestFocus();
+            input.selectAll();
+            if (dlg.getWindow() != null) {
+                dlg.getWindow().setSoftInputMode(
+                        android.view.WindowManager.LayoutParams
+                                .SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+        });
+        dlg.show();
+    }
+
+    private static TextView slateCaps(Activity a, String t,
+                                      android.view.View.OnClickListener l) {
+        TextView b = new TextView(a);
+        b.setText(t);
+        b.setTextColor(MainActivity.SLATE);
+        b.setTextSize(15);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setPadding(dp(a, 14), dp(a, 12), dp(a, 14), dp(a, 12));
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    /** true si ya hay un archivo con ese nombre en la misma carpeta. */
+    private static boolean nameExistsInFolder(Activity a, Media.Item it,
+                                              String newName) {
+        String folder = folderOf(it);
+        Uri[] collections = {MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI};
+        for (Uri collection : collections) {
+            try (Cursor c = a.getContentResolver().query(collection,
+                    new String[]{MediaStore.MediaColumns._ID},
+                    "(" + MediaStore.MediaColumns.RELATIVE_PATH + "=? OR "
+                            + MediaStore.MediaColumns.RELATIVE_PATH + "=?) AND "
+                            + MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                    new String[]{folder, folder + "/", newName}, null)) {
+                if (c != null && c.moveToFirst()) return true;
+            } catch (Exception ignored) {}
+        }
+        return false;
+    }
+
+    /** Renombrar una foto/video (presión larga, selección y visor). */
+    public static void renameItem(Activity a, Media.Item it, Done done) {
+        String ext = extensionOf(it.name);
+        showRenameDialog(a, baseName(it.name), raw -> {
+            String err = validateName(raw);
+            if (err != null) return err;
+            String n = raw.trim();
+            if (!ext.isEmpty() && n.toLowerCase(Locale.US)
+                    .endsWith(ext.toLowerCase(Locale.US)))
+                n = n.substring(0, n.length() - ext.length()).trim();
+            err = validateName(n);
+            if (err != null) return err;
+            String newName = n + ext; // se conserva la extensión
+            if (newName.equals(it.name)) return "Es el mismo nombre";
+            if (nameExistsInFolder(a, it, newName))
+                return "Ya existe un archivo con ese nombre en esta carpeta";
+            applyFileRename(a, it, newName, done, true);
+            return null;
+        });
+    }
+
+    private static void applyFileRename(Activity a, Media.Item it,
+                                        String newName, Done done,
+                                        boolean allowConsent) {
+        String err = tryRename(a, it, newName);
+        if (err == null) { done.done(1, 0, null); return; }
+        Uri grant = findCoveringGrant(a, folderOf(it));
+        if (grant != null) { runSafFileRename(a, it, newName, grant, done); return; }
+        if (!allowConsent) { askSafForFileRename(a, it, newName, done); return; }
+        pendingItems = new ArrayList<>();
+        pendingItems.add(it);
+        pendingNewName = newName;
+        pendingDone = done;
+        try {
+            PendingIntent pi = MediaStore.createWriteRequest(
+                    a.getContentResolver(),
+                    java.util.Collections.singletonList(it.uri));
+            a.startIntentSenderForResult(pi.getIntentSender(),
+                    REQ_WRITE_RENAME, null, 0, 0, 0);
+        } catch (Exception e) {
+            pendingItems = null; pendingDone = null; pendingNewName = null;
+            askSafForFileRename(a, it, newName, done);
+        }
+    }
+
+    private static void askSafForFileRename(Activity a, Media.Item it,
+                                            String newName, Done done) {
+        String folder = folderOf(it);
+        pendingSafRenameItem = it;
+        pendingSafRenameName = newName;
+        pendingSafRenameDone = done;
+        pendingSafDest = folder.isEmpty() ? "Pictures" : folder;
+        askSafGrant(a, pendingSafDest);
+    }
+
+    private static void runSafFileRename(Activity a, Media.Item it,
+                                         String newName, Uri tree, Done done) {
+        showProgress(a, "Renombrando", 1);
+        new Thread(() -> {
+            String err = safRenameFile(a, it, newName, tree);
+            a.runOnUiThread(() -> {
+                hideProgress();
+                done.done(err == null ? 1 : 0, err == null ? 0 : 1, err);
+            });
+        }).start();
+    }
+
+    /** @return null si renombró vía SAF; si no, el motivo real. */
+    private static String safRenameFile(Activity a, Media.Item it,
+                                        String newName, Uri tree) {
+        try {
+            String folder = folderOf(it);
+            Uri folderDoc = resolveSafFolder(a, tree, folder);
+            String folderDocId = DocumentsContract.getDocumentId(folderDoc);
+            if (findSafChild(a, tree, folderDocId, newName, false) != null)
+                return "Ya existe un archivo con ese nombre en esta carpeta: "
+                        + newName;
+            Uri doc = findSafChild(a, tree, folderDocId, it.name, false);
+            if (doc == null)
+                return "No se encontró el archivo en la carpeta autorizada: "
+                        + it.name;
+            Uri renamed = DocumentsContract.renameDocument(
+                    a.getContentResolver(), doc, newName);
+            if (renamed == null)
+                return "Android no renombró el archivo " + it.name;
+            scanPaths(a, new String[]{
+                    "/storage/emulated/0/" + folder + "/" + it.name,
+                    "/storage/emulated/0/" + folder + "/" + newName});
+            return null;
+        } catch (Exception e) {
+            return errText(e) + " [archivo: " + it.name + "]";
+        }
+    }
+
+    private static void scanPaths(Activity a, String[] paths) {
+        try {
+            android.media.MediaScannerConnection.scanFile(a, paths, null, null);
+        } catch (Exception ignored) {}
     }
 
     /** @return null si renombró bien; si no, el motivo real. */
@@ -880,6 +1159,269 @@ public final class Ops {
             cv.put(MediaStore.MediaColumns.DISPLAY_NAME, newName);
             return a.getContentResolver().update(it.uri, cv, null, null) > 0
                     ? null : "MediaStore no actualizó el nombre";
+        } catch (Exception e) {
+            return errText(e);
+        }
+    }
+
+    // ---------- Renombrar álbum (v23) ----------
+    /**
+     * Renombra la carpeta del álbum (incluidos gemelos Pictures/X y
+     * Movies/X: ambos quedan con el nombre nuevo, cada uno en su raíz).
+     * Preferido: SAF renameDocument de la carpeta con la autorización
+     * guardada (una operación por carpeta). Si no hay autorización y
+     * MediaStore acepta la ruta nueva, actualización en lote de
+     * RELATIVE_PATH con un solo consentimiento. Si la ruta no la acepta
+     * MediaStore (SECCIONES/..., Download), se pide la autorización SAF.
+     */
+    public static void renameAlbum(Activity a, Media.Album album,
+                                   String newName, Done done) {
+        java.util.Map<String, List<Media.Item>> folders = albumFolders(album);
+        if (folders.isEmpty()) {
+            done.done(0, 1, "El álbum no tiene carpeta que renombrar");
+            return;
+        }
+        boolean needsSaf = false;
+        String firstSafFolder = null;
+        for (java.util.Map.Entry<String, List<Media.Item>> e : folders.entrySet()) {
+            if (folderNeedsSaf(e.getKey(), e.getValue(), newName)
+                    && findGrantForParent(a, parentOf(e.getKey())) == null) {
+                needsSaf = true;
+                if (firstSafFolder == null) firstSafFolder = e.getKey();
+            }
+        }
+        if (needsSaf) {
+            pendingSafAlbum = album;
+            pendingSafAlbumName = newName;
+            pendingSafAlbumDone = done;
+            String parent = parentOf(firstSafFolder);
+            pendingSafDest = parent.isEmpty() ? firstSafFolder : parent;
+            askSafGrant(a, pendingSafDest);
+            return;
+        }
+        runAlbumRename(a, album, newName, null, done, true);
+    }
+
+    /** Carpetas reales del álbum: ruta -> elementos (gemelos incluidos). */
+    private static java.util.Map<String, List<Media.Item>> albumFolders(
+            Media.Album album) {
+        java.util.Map<String, List<Media.Item>> map =
+                new java.util.LinkedHashMap<>();
+        for (Media.Item it : album.items) {
+            String folder = folderOf(it);
+            if (folder.isEmpty()) continue;
+            map.computeIfAbsent(folder, k -> new ArrayList<>()).add(it);
+        }
+        return map;
+    }
+
+    private static String parentOf(String folder) {
+        int slash = folder.lastIndexOf('/');
+        return slash < 0 ? "" : folder.substring(0, slash);
+    }
+
+    private static String lastSegment(String folder) {
+        int slash = folder.lastIndexOf('/');
+        return slash < 0 ? folder : folder.substring(slash + 1);
+    }
+
+    private static String renamedFolder(String folder, String newName) {
+        String parent = parentOf(folder);
+        return parent.isEmpty() ? newName : parent + "/" + newName;
+    }
+
+    /** true si MediaStore no acepta la ruta nueva para algún elemento. */
+    private static boolean folderNeedsSaf(String folder,
+                                          List<Media.Item> items,
+                                          String newName) {
+        String newPath = renamedFolder(folder, newName);
+        for (Media.Item it : items)
+            if (!allowedForType(it.video, newPath)) return true;
+        return false;
+    }
+
+    /**
+     * Autorización que cubre la carpeta PADRE (para renombrar la carpeta
+     * hija). Para álbumes en la raíz (Download) solo sirve la
+     * autorización de todo el almacenamiento.
+     */
+    private static Uri findGrantForParent(Activity a, String parent) {
+        Uri best = null;
+        int bestLen = -1;
+        try {
+            for (android.content.UriPermission perm
+                    : a.getContentResolver().getPersistedUriPermissions()) {
+                if (!perm.isWritePermission()) continue;
+                String path = treePath(perm.getUri());
+                if (path == null) continue;
+                boolean covers = parent.isEmpty()
+                        ? path.isEmpty()
+                        : coversDest(path, parent);
+                if (covers && path.length() > bestLen) {
+                    best = perm.getUri();
+                    bestLen = path.length();
+                }
+            }
+        } catch (Exception ignored) {}
+        return best;
+    }
+
+    private static List<Media.Item> pendingAlbumConsentItems;
+    private static java.util.Map<String, String> pendingAlbumNewPaths;
+    private static Done pendingAlbumDone;
+    private static int pendingAlbumOk;
+    private static int pendingAlbumFail;
+    private static String pendingAlbumErr;
+
+    private static void runAlbumRename(Activity a, Media.Album album,
+                                       String newName, Uri tree, Done done,
+                                       boolean allowConsent) {
+        java.util.Map<String, List<Media.Item>> folders = albumFolders(album);
+        int total = 0;
+        for (List<Media.Item> l : folders.values()) total += l.size();
+        final int totalItems = total;
+        showProgress(a, "Renombrando", totalItems);
+        new Thread(() -> {
+            int ok = 0, fail = 0, n = 0;
+            List<String> failed = new ArrayList<>();
+            String[] firstErr = {null};
+            List<Media.Item> consentItems = new ArrayList<>();
+            java.util.Map<String, String> consentPaths = new java.util.HashMap<>();
+            for (java.util.Map.Entry<String, List<Media.Item>> e
+                    : folders.entrySet()) {
+                String folder = e.getKey();
+                List<Media.Item> items = e.getValue();
+                String newPath = renamedFolder(folder, newName);
+                Uri safTree = null;
+                if (tree != null && coversParent(tree, folder)) safTree = tree;
+                else safTree = findGrantForParent(a, parentOf(folder));
+                // SAF preferido cuando hay autorización que cubre la
+                // carpeta padre: una operación por carpeta.
+                boolean useSaf = safTree != null;
+                if (useSaf) {
+                    String err = safRenameFolder(a, folder, newName, safTree,
+                            items);
+                    if (err == null) ok += items.size();
+                    else {
+                        fail += items.size();
+                        failed.add(folder);
+                        if (firstErr[0] == null) firstErr[0] = err;
+                    }
+                    n += items.size();
+                    updateProgress("Renombrando", n, totalItems);
+                    continue;
+                }
+                if (folderNeedsSaf(folder, items, newName)) {
+                    fail += items.size();
+                    failed.add(folder);
+                    if (firstErr[0] == null)
+                        firstErr[0] = "Android no permite renombrar la carpeta "
+                                + folder + " sin autorizarla. Concede "
+                                + "«Autorizar todo» (Almacenamiento interno) "
+                                + "cuando la app lo pida";
+                    n += items.size();
+                    updateProgress("Renombrando", n, totalItems);
+                    continue;
+                }
+                for (Media.Item it : items) {
+                    String err = tryMovePath(a, it, newPath);
+                    if (err == null) ok++;
+                    else if (allowConsent) {
+                        consentItems.add(it);
+                        consentPaths.put(it.uri.toString(), newPath);
+                    } else {
+                        fail++;
+                        failed.add(it.name);
+                        if (firstErr[0] == null) firstErr[0] = err;
+                    }
+                    updateProgress("Renombrando", ++n, totalItems);
+                }
+            }
+            if (!consentItems.isEmpty() && allowConsent) {
+                int okSoFar = ok, failSoFar = fail;
+                String errSoFar = firstErr[0];
+                a.runOnUiThread(() -> {
+                    hideProgress();
+                    pendingAlbumConsentItems = consentItems;
+                    pendingAlbumNewPaths = consentPaths;
+                    pendingAlbumDone = done;
+                    pendingAlbumOk = okSoFar;
+                    pendingAlbumFail = failSoFar;
+                    pendingAlbumErr = errSoFar;
+                    List<Uri> uris = new ArrayList<>();
+                    for (Media.Item it : consentItems) uris.add(it.uri);
+                    try {
+                        PendingIntent pi = MediaStore.createWriteRequest(
+                                a.getContentResolver(), uris);
+                        a.startIntentSenderForResult(pi.getIntentSender(),
+                                REQ_WRITE_ALBUM_RENAME, null, 0, 0, 0);
+                    } catch (Exception ex) {
+                        pendingAlbumConsentItems = null;
+                        done.done(okSoFar, failSoFar + consentItems.size(),
+                                "no se pudo pedir el permiso de Android para "
+                                        + "renombrar el álbum: " + errText(ex));
+                    }
+                });
+                return;
+            }
+            String errOut = firstErr[0];
+            if (fail > 1 && errOut != null)
+                errOut = errOut + "\nNo se pudieron renombrar (" + fail + "): "
+                        + String.join(", ", failed);
+            final int o = ok, f = fail;
+            final String errFinal = errOut;
+            a.runOnUiThread(() -> { hideProgress(); done.done(o, f, errFinal); });
+        }).start();
+    }
+
+    private static boolean coversParent(Uri tree, String folder) {
+        String path = treePath(tree);
+        if (path == null) return false;
+        String parent = parentOf(folder);
+        return parent.isEmpty() ? path.isEmpty() : coversDest(path, parent);
+    }
+
+    /** @return null si renombró la carpeta vía SAF; si no, el motivo. */
+    private static String safRenameFolder(Activity a, String folder,
+                                          String newName, Uri tree,
+                                          List<Media.Item> items) {
+        try {
+            String parent = parentOf(folder);
+            Uri parentDoc = resolveSafFolder(a, tree, parent);
+            String parentDocId = DocumentsContract.getDocumentId(parentDoc);
+            if (findSafChild(a, tree, parentDocId, newName, true) != null)
+                return "Ya existe una carpeta llamada " + newName
+                        + (parent.isEmpty() ? "" : " en " + parent);
+            Uri dir = findSafChild(a, tree, parentDocId,
+                    lastSegment(folder), true);
+            if (dir == null)
+                return "No se encontró la carpeta " + folder
+                        + " en el almacenamiento autorizado";
+            Uri renamed = DocumentsContract.renameDocument(
+                    a.getContentResolver(), dir, newName);
+            if (renamed == null)
+                return "Android no renombró la carpeta " + folder;
+            String newPath = renamedFolder(folder, newName);
+            List<String> paths = new ArrayList<>();
+            for (Media.Item it : items) {
+                paths.add("/storage/emulated/0/" + folder + "/" + it.name);
+                paths.add("/storage/emulated/0/" + newPath + "/" + it.name);
+            }
+            scanPaths(a, paths.toArray(new String[0]));
+            return null;
+        } catch (Exception e) {
+            return errText(e) + " [carpeta: " + folder + "]";
+        }
+    }
+
+    /** @return null si cambió RELATIVE_PATH; si no, el motivo real. */
+    private static String tryMovePath(Activity a, Media.Item it,
+                                      String newPath) {
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, newPath);
+            return a.getContentResolver().update(it.uri, cv, null, null) > 0
+                    ? null : "MediaStore no actualizó la carpeta de " + it.name;
         } catch (Exception e) {
             return errText(e);
         }
@@ -932,6 +1474,50 @@ public final class Ops {
             finishSaf(a, tree);
             return true;
         }
+        if (req == REQ_WRITE_ALBUM_RENAME) {
+            List<Media.Item> items = pendingAlbumConsentItems;
+            java.util.Map<String, String> paths = pendingAlbumNewPaths;
+            Done done = pendingAlbumDone;
+            int ok0 = pendingAlbumOk, fail0 = pendingAlbumFail;
+            String err0 = pendingAlbumErr;
+            pendingAlbumConsentItems = null; pendingAlbumNewPaths = null;
+            pendingAlbumDone = null; pendingAlbumErr = null;
+            if (items == null || done == null) return true;
+            if (res != Activity.RESULT_OK) {
+                done.done(ok0, fail0 + items.size(),
+                        "no autorizaste el permiso que pidió Android para "
+                                + "renombrar el álbum");
+                return true;
+            }
+            showProgress(a, "Renombrando", items.size());
+            new Thread(() -> {
+                int ok = ok0, fail = fail0, n = 0;
+                List<String> failed = new ArrayList<>();
+                String[] firstErr = {err0};
+                for (Media.Item it : items) {
+                    String err = tryMovePath(a, it,
+                            paths.get(it.uri.toString()));
+                    if (err == null) ok++;
+                    else {
+                        fail++;
+                        failed.add(it.name);
+                        if (firstErr[0] == null) firstErr[0] = err;
+                    }
+                    updateProgress("Renombrando", ++n, items.size());
+                }
+                String errOut = firstErr[0];
+                if (!failed.isEmpty() && errOut != null)
+                    errOut = errOut + "\nNo se pudieron renombrar: "
+                            + String.join(", ", failed);
+                final int o = ok, f = fail;
+                final String errFinal = errOut;
+                a.runOnUiThread(() -> {
+                    hideProgress();
+                    done.done(o, f, errFinal);
+                });
+            }).start();
+            return true;
+        }
         if (req != REQ_WRITE_RENAME && req != REQ_TRASH_AFTER_COPY) return false;
         List<Media.Item> items = pendingItems;
         Done done = pendingDone;
@@ -945,26 +1531,20 @@ public final class Ops {
                     + "Android para eliminar los originales; quedan duplicados");
             return true;
         }
-        // Renombrar
+        // Renombrar archivo tras el consentimiento de Android.
         if (res != Activity.RESULT_OK) {
             done.done(0, items.size(),
                     "no autorizaste el permiso que pidió Android para modificar "
                     + "archivos que no creó esta app");
             return true;
         }
-        showProgress(a, "Renombrando", items.size());
-        new Thread(() -> {
-            int ok = 0, fail = 0, n = 0;
-            String[] firstErr = {null};
-            for (Media.Item it : items) {
-                String err = tryRename(a, it, newName);
-                if (err == null) ok++;
-                else { fail++; if (firstErr[0] == null) firstErr[0] = err; }
-                updateProgress("Renombrando", ++n, items.size());
-            }
-            int o = ok, f = fail;
-            a.runOnUiThread(() -> { hideProgress(); done.done(o, f, firstErr[0]); });
-        }).start();
+        Media.Item it = items.get(0);
+        String err = tryRename(a, it, newName);
+        if (err == null) { done.done(1, 0, null); return true; }
+        // MediaStore sigue sin dejar (carpeta arbitraria): vía SAF.
+        Uri grant = findCoveringGrant(a, folderOf(it));
+        if (grant != null) runSafFileRename(a, it, newName, grant, done);
+        else askSafForFileRename(a, it, newName, done);
         return true;
     }
 

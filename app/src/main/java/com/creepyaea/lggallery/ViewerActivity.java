@@ -56,6 +56,13 @@ public class ViewerActivity extends Activity {
     private PopupWindow popup;
     private TextView caption;
     private LinearLayout topBar, bottomBar;
+    // v24: girar izquierda/derecha + recortar + guardar rotación.
+    private ImageButton cropBtn;
+    private Button saveRotBtn;
+    private int pendingRotation;      // grados por guardar (foto)
+    private Bitmap currentBmp;        // foto mostrada (con rotación aplicada)
+    private float videoViewRotation;  // giro solo de vista (video)
+    private boolean rotating;
     private boolean barsVisible = true;
     private boolean slideshow = false;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -185,11 +192,39 @@ public class ViewerActivity extends Activity {
         flp.topMargin = dp(58);
         root.addView(favStar, flp);
 
-        bottomBar = new LinearLayout(this); // sin barra inferior en la captura LG
-        bottomBar.setVisibility(View.GONE);
+        // v24: barra inferior negra: girar izquierda · recortar ·
+        // girar derecha · GUARDAR (solo cuando hay rotación pendiente).
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+        bottomBar.setBackgroundColor(0xCC000000);
+        bottomBar.setPadding(dp(8), dp(4), dp(8), dp(4));
+        ImageButton rotL = iconBtn(R.drawable.ic_rotate_left, "Girar a la izquierda");
+        rotL.setOnClickListener(v -> rotateCurrent(-90));
+        bottomBar.addView(rotL);
+        cropBtn = iconBtn(R.drawable.ic_crop, "Recortar");
+        cropBtn.setOnClickListener(v -> openCrop());
+        bottomBar.addView(cropBtn);
+        ImageButton rotR = iconBtn(R.drawable.ic_rotate_right, "Girar a la derecha");
+        rotR.setOnClickListener(v -> rotateCurrent(90));
+        bottomBar.addView(rotR);
+        View spacer = new View(this);
+        bottomBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        saveRotBtn = barBtn("GUARDAR");
+        saveRotBtn.setTextColor(0xFF0FB5A3);
+        saveRotBtn.setTextSize(16);
+        saveRotBtn.setVisibility(View.GONE);
+        saveRotBtn.setOnClickListener(v -> saveRotation(null));
+        bottomBar.addView(saveRotBtn);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.BOTTOM;
+        root.addView(bottomBar, blp);
 
         root.setOnApplyWindowInsetsListener((v, in) -> {
             topBar.setPadding(dp(4), in.getSystemWindowInsetTop() + dp(6), dp(4), dp(6));
+            bottomBar.setPadding(dp(8), dp(4), dp(8),
+                    in.getSystemWindowInsetBottom() + dp(4));
             return in;
         });
         setContentView(root);
@@ -208,6 +243,7 @@ public class ViewerActivity extends Activity {
     private void toggleBars() {
         barsVisible = !barsVisible;
         topBar.setVisibility(barsVisible ? View.VISIBLE : View.GONE);
+        bottomBar.setVisibility(barsVisible ? View.VISIBLE : View.GONE);
         favStar.setVisibility(barsVisible ? View.VISIBLE : View.GONE);
     }
 
@@ -252,6 +288,10 @@ public class ViewerActivity extends Activity {
 
     /** Cambia de foto/video volteando la hoja en la dirección del gesto. */
     private void animateTo(int dir) {
+        if (pendingRotation != 0) {
+            askSaveRotation(() -> animateTo(dir));
+            return;
+        }
         int n = index + dir;
         if (n < 0 || n >= items.size()) {
             if (slideshow) n = 0; else { settlePage(); return; }
@@ -285,7 +325,13 @@ public class ViewerActivity extends Activity {
 
     private void show(int i) {
         index = i;
+        pendingRotation = 0;
+        videoViewRotation = 0f;
+        page.setRotation(0f);
+        if (saveRotBtn != null) saveRotBtn.setVisibility(View.GONE);
         Media.Item it = cur();
+        if (cropBtn != null)
+            cropBtn.setVisibility(it.video ? View.GONE : View.VISIBLE);
         caption.setText((index + 1) + " / " + items.size() + "  ·  " + (it.name == null ? "" : it.name));
         updateFavBtn();
         image.setVisibility(View.VISIBLE);
@@ -297,14 +343,19 @@ public class ViewerActivity extends Activity {
         } else {
             playBtn.setVisibility(View.GONE);
             Bitmap cached = bmpCache.get(index);
-            if (cached != null) image.setImageBitmap(cached);
+            if (cached != null) { currentBmp = cached; image.setImageBitmap(cached); }
             else {
                 // No borrar la hoja actual mientras decodifica la nueva.
                 final int at = index;
                 new Thread(() -> {
                     Bitmap bmp = decode(it.uri, 2048);
                     if (bmp != null) bmpCache.put(at, bmp);
-                    runOnUiThread(() -> { if (index == at && bmp != null) image.setImageBitmap(bmp); });
+                    runOnUiThread(() -> {
+                        if (index == at && bmp != null) {
+                            currentBmp = bmp;
+                            image.setImageBitmap(bmp);
+                        }
+                    });
                 }).start();
             }
         }
@@ -430,6 +481,18 @@ public class ViewerActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (EditOps.onActivityResult(this, req, res, data)) return;
+        if (req == 88) { // v24: regreso del editor de recorte
+            String msg = data != null ? data.getStringExtra("message") : null;
+            if (msg != null)
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            if (res == RESULT_OK) {
+                bmpCache.clear();
+                Media.dataDirty = true;
+                show(index);
+            }
+            return;
+        }
         if (Ops.onActivityResult(this, req, res)) return;
         if (req == 42 && res == RESULT_OK) {
             Media.dataDirty = true;
@@ -508,9 +571,15 @@ public class ViewerActivity extends Activity {
             case 2: goSelectInMain("COPIAR"); break;
             case 3: toggleLocked(); break;
             case 4:
+                // v23: mismo diálogo/flujo que presión larga en la cuadrícula.
                 Ops.renameItem(this, cur(), (ok, fail, error) -> {
                     Media.dataDirty = true;
-                    Ops.toastResult(this, "Renombrado", ok, fail, error);
+                    if (fail == 0) {
+                        android.widget.Toast.makeText(this, "Renombrado",
+                                android.widget.Toast.LENGTH_SHORT).show();
+                    } else {
+                        Ops.toastResult(this, "Renombrado", ok, fail, error);
+                    }
                 });
                 break;
             case 5: details(); break;
@@ -614,8 +683,114 @@ public class ViewerActivity extends Activity {
         }).start();
     }
 
+
+    // ---------- v24: girar izquierda/derecha y recortar ----------
+    private void rotateCurrent(int degrees) {
+        stopSlideshow();
+        if (cur().video) {
+            // Video: giro solo de la vista (no se guarda).
+            videoViewRotation = (videoViewRotation + degrees) % 360f;
+            page.animate().rotation(videoViewRotation)
+                    .setDuration(260)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            return;
+        }
+        if (rotating || currentBmp == null) return;
+        rotating = true;
+        final Bitmap base = currentBmp;
+        image.animate().rotation(degrees)
+                .setDuration(260)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(() -> {
+                    image.setRotation(0f);
+                    currentBmp = EditOps.rotate(base, degrees);
+                    pendingRotation = ((pendingRotation + degrees) % 360 + 360) % 360;
+                    image.setImageBitmap(currentBmp);
+                    saveRotBtn.setVisibility(pendingRotation != 0
+                            ? View.VISIBLE : View.GONE);
+                    rotating = false;
+                }).start();
+    }
+
+    /** Pregunta GUARDAR/DESCARTAR antes de salir o cambiar de foto. */
+    private void askSaveRotation(Runnable after) {
+        new AlertDialog.Builder(this, R.style.DialogAnimTheme)
+                .setTitle("Girar foto")
+                .setMessage("¿Guardar la rotación de esta foto?")
+                .setNegativeButton("Descartar", (d, w) -> {
+                    pendingRotation = 0;
+                    saveRotBtn.setVisibility(View.GONE);
+                    bmpCache.remove(index);
+                    show(index);
+                    if (after != null) after.run();
+                })
+                .setNeutralButton("Cancelar", null)
+                .setPositiveButton("Guardar", (d, w) -> saveRotation(after))
+                .show();
+    }
+
+    private void saveRotation(Runnable after) {
+        if (pendingRotation == 0) {
+            if (after != null) after.run();
+            return;
+        }
+        final Media.Item it = cur();
+        final int degrees = pendingRotation;
+        Ops.showProgress(this, "Guardando", 1);
+        new Thread(() -> {
+            // Resolución completa orientada y giro exacto.
+            Bitmap full = EditOps.decodeOriented(this, it.uri, 8192);
+            runOnUiThread(() -> {
+                Ops.hideProgress();
+                if (full == null) {
+                    Toast.makeText(this, "No se pudo leer la foto original",
+                            Toast.LENGTH_LONG).show();
+                    return;
+                }
+                Bitmap rotated = EditOps.rotate(full, degrees);
+                EditOps.saveEdited(this, it, rotated, "_girada", (ok, message) -> {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                    if (ok) {
+                        pendingRotation = 0;
+                        saveRotBtn.setVisibility(View.GONE);
+                        bmpCache.clear();
+                        Media.dataDirty = true;
+                        show(index);
+                    }
+                    if (after != null) after.run();
+                });
+            });
+        }).start();
+    }
+
+    private void openCrop() {
+        stopSlideshow();
+        if (cur().video) {
+            Toast.makeText(this, "Solo se pueden recortar fotos",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (pendingRotation != 0) {
+            askSaveRotation(this::openCrop);
+            return;
+        }
+        CropActivity.pendingItem = cur();
+        Intent i = new Intent(this, CropActivity.class);
+        startActivityForResult(i, 88);
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN,
+                    R.anim.ppt_push_in, R.anim.ppt_push_out);
+        } else {
+            overridePendingTransition(R.anim.ppt_push_in, R.anim.ppt_push_out);
+        }
+    }
+
     /** Cierra el visor regresando a la cuadrícula, con transición inversa. */
     private void finishAnimated() {
+        if (pendingRotation != 0) {
+            askSaveRotation(this::finishAnimated);
+            return;
+        }
         stopSlideshow();
         finish();
         if (Build.VERSION.SDK_INT >= 34) {

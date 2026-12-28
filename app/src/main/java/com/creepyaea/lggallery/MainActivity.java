@@ -1356,8 +1356,12 @@ public class MainActivity extends Activity {
             if (pos > 0) mediaTap(items, pos - 1);
         });
         grid.setOnItemLongClickListener((p, v, pos, id) -> {
+            // v23 (fotos de Tadeo): presión larga = menú del elemento
+            // (Compartir/Borrar/Bloquear/Renombrar/Detalles), como el LG
+            // original. La selección múltiple sigue en la barra superior
+            // (compartir/papelera) y en el menú ⋮ del álbum.
             if (pos > 0 && mediaAction == null)
-                enterMediaSelection("GENERICO", items.get(pos - 1));
+                itemDialog(items.get(pos - 1));
             return true;
         });
         attachPinch(grid, false);
@@ -1672,7 +1676,7 @@ public class MainActivity extends Activity {
         f.setFocusableInTouchMode(false);
         f.setOnClickListener(v -> mediaTap(fullItems, pos));
         f.setOnLongClickListener(v -> {
-            if (mediaAction == null) enterMediaSelection("GENERICO", it);
+            if (mediaAction == null) itemDialog(it); // v23: menú LG
             return true;
         });
         f.setAlpha(1f); f.setScaleX(1f); f.setScaleY(1f);
@@ -2039,16 +2043,151 @@ public class MainActivity extends Activity {
     }
 
     // ---------- Diálogo al dejar presionado un álbum ----------
+    // v23 (foto de Tadeo): título = nombre del álbum, opciones
+    // Compartir / Borrar / Renombrar / Detalles, en ese orden.
     private void albumDialog(Media.Album a) {
         new AlertDialog.Builder(this, R.style.DialogAnimTheme)
                 .setTitle(a.name)
-                .setItems(new String[]{"Compartir", "Borrar", "Detalles"}, (d, which) -> {
+                .setItems(new String[]{"Compartir", "Borrar", "Renombrar",
+                        "Detalles"}, (d, which) -> {
                     if (which == 0) shareItems(a.items, "Compartir álbum");
                     else if (which == 1) confirmTrash(a.items,
                             "¿Eliminar todo el álbum \"" + a.name + "\" (" + a.count
                                     + " elementos)?");
+                    else if (which == 2) renameAlbumDialog(a);
                     else albumDetails(a);
                 }).show();
+    }
+
+    /** Renombrar álbum: mismo diálogo que "Nuevo álbum", nombre actual
+     *  seleccionado; valida duplicados sin cerrar el diálogo. */
+    private void renameAlbumDialog(Media.Album a) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setBackgroundColor(Color.WHITE);
+        col.setPadding(dp(26), dp(22), dp(26), dp(10));
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText("Renombrar");
+        titleTv.setTextColor(Color.BLACK);
+        titleTv.setTextSize(22);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        col.addView(titleTv);
+
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setTextSize(19);
+        input.setTextColor(Color.BLACK);
+        GradientDrawable border = new GradientDrawable();
+        border.setColor(Color.WHITE);
+        border.setStroke(dp(2), 0xFF12B5A5); // turquesa de la captura LG
+        border.setCornerRadius(dp(3));
+        input.setBackground(border);
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        input.setText(a.name);
+        input.setSelectAllOnFocus(true);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        ilp.topMargin = dp(22);
+        col.addView(input, ilp);
+
+        AlertDialog dlg = new AlertDialog.Builder(this, R.style.DialogAnimTheme)
+                .setView(col).create();
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        btns.addView(slateCapsBtn("CANCELAR", v -> dlg.dismiss()));
+        btns.addView(slateCapsBtn("GUARDAR", v -> {
+            String name = input.getText().toString().trim();
+            String err = Ops.validateName(name);
+            if (err == null && name.equals(a.name)) err = "Es el mismo nombre";
+            if (err == null) {
+                for (Media.Album other : Media.albumsOf(all)) {
+                    if (!other.id.equals(a.id)
+                            && other.name.equalsIgnoreCase(name)) {
+                        err = "Ya existe un álbum llamado " + name;
+                        break;
+                    }
+                }
+            }
+            if (err != null) {
+                Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+                return; // se queda abierto para corregir
+            }
+            dlg.dismiss();
+            boolean wasHidden = hiddenAlbums().contains(a.id);
+            boolean wasPreferred = a.id.equals(preferredAlbum());
+            Ops.renameAlbum(this, a, name, (ok, fail, error) -> {
+                if (fail == 0) {
+                    Toast.makeText(this, "Álbum renombrado a " + name,
+                            Toast.LENGTH_SHORT).show();
+                } else {
+                    Ops.toastResult(this, "Renombrado", ok, fail, error);
+                }
+                if (ok > 0)
+                    refreshAfterAlbumRename(a.id, name, wasHidden, wasPreferred, 0);
+                else load();
+            });
+        }));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.topMargin = dp(14);
+        col.addView(btns, blp);
+
+        dlg.setOnShowListener(d -> {
+            input.requestFocus();
+            input.selectAll();
+            if (dlg.getWindow() != null) {
+                dlg.getWindow().setSoftInputMode(
+                        android.view.WindowManager.LayoutParams
+                                .SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            }
+        });
+        dlg.show();
+    }
+
+    /**
+     * Tras renombrar, el bucketId del álbum cambia: pasar las referencias
+     * de oculto/preferido al id nuevo (buscándolo por nombre tras recargar;
+     * el escaneo SAF puede tardar un poco, se reintenta).
+     */
+    private void refreshAfterAlbumRename(String oldId, String newName,
+                                         boolean wasHidden,
+                                         boolean wasPreferred, int attempt) {
+        new Thread(() -> {
+            List<Media.Item> items = Media.loadAll(this);
+            String newId = null;
+            for (Media.Item it : items) {
+                if (newName.equals(it.bucket)) { newId = it.bucketId; break; }
+            }
+            final String found = newId;
+            runOnUiThread(() -> {
+                if (found == null && attempt < 4) {
+                    if (content != null) content.postDelayed(() ->
+                            refreshAfterAlbumRename(oldId, newName, wasHidden,
+                                    wasPreferred, attempt + 1), 700);
+                    return;
+                }
+                if (found != null && !found.equals(oldId)) {
+                    if (wasHidden) {
+                        Set<String> hidden = hiddenAlbums();
+                        hidden.remove(oldId);
+                        hidden.add(found);
+                        prefs(this).edit()
+                                .putStringSet("hiddenAlbums", hidden).apply();
+                    }
+                    if (wasPreferred) {
+                        prefs(this).edit()
+                                .putString("preferredAlbum", found).apply();
+                    }
+                }
+                all = items;
+                showMode();
+            });
+        }).start();
     }
 
     private void albumDetails(Media.Album a) {
@@ -2065,28 +2204,35 @@ public class MainActivity extends Activity {
                 .setPositiveButton("Cerrar", null).show();
     }
 
+    // v23 (foto de Tadeo): título = nombre sin extensión, opciones
+    // Compartir / Borrar / Bloquear / Renombrar / Detalles, en ese orden.
     private void itemDialog(Media.Item it) {
         boolean isLocked = locked(this).contains(it.uri.toString());
-        boolean isFav = favorites(this).contains(it.uri.toString());
-        String[] opts = {"Compartir", "Mover", "Copiar", "Renombrar", "Borrar", "Detalles",
-                isLocked ? "Desbloquear" : "Bloquear",
-                isFav ? "Quitar de favoritos" : "Agregar a favoritos"};
+        String title = it.name == null ? "" : it.name;
+        int dot = title.lastIndexOf('.');
+        if (dot > 0) title = title.substring(0, dot);
+        String[] opts = {"Compartir", "Borrar",
+                isLocked ? "Desbloquear" : "Bloquear", "Renombrar", "Detalles"};
         new AlertDialog.Builder(this, R.style.DialogAnimTheme)
-                .setTitle(it.name)
+                .setTitle(title)
                 .setItems(opts, (d, which) -> {
                     List<Media.Item> one = Collections.singletonList(it);
                     switch (which) {
                         case 0: shareItems(one, "Compartir"); break;
-                        case 1: enterMediaSelection("MOVER", it); break;
-                        case 2: enterMediaSelection("COPIAR", it); break;
+                        case 1: confirmTrash(one,
+                                "¿Eliminar \"" + it.name + "\"?"); break;
+                        case 2: toggleLocked(it); break;
                         case 3: Ops.renameItem(this, it, (ok, fail, error) -> {
-                            Ops.toastResult(this, "Renombrado", ok, fail, error);
-                            if (ok > 0) load();
+                            if (fail == 0) {
+                                Toast.makeText(this, "Renombrado",
+                                        Toast.LENGTH_SHORT).show();
+                                load();
+                            } else {
+                                Ops.toastResult(this, "Renombrado", ok, fail,
+                                        error);
+                            }
                         }); break;
-                        case 4: confirmTrash(one, "¿Eliminar \"" + it.name + "\"?"); break;
-                        case 5: itemDetails(it); break;
-                        case 6: toggleLocked(it); break;
-                        case 7: toggleFavorite(it); break;
+                        case 4: itemDetails(it); break;
                     }
                 }).show();
     }
@@ -2411,7 +2557,7 @@ public class MainActivity extends Activity {
                 + "• Pellizca la cuadrícula para cambiar el tamaño: junta los dedos "
                 + "para ver más columnas (hasta 6) y ábrelos para ver menos (hasta 2), como en la galería LG original. "
                 + "Funciona en Álbumes y dentro de cada álbum, en Videos y Favoritos.\n\n"
-                + "• Deja presionado un álbum para Compartir, Borrar o ver sus Detalles. "
+                + "• Deja presionado un álbum para Compartir, Borrar, Renombrar o ver sus Detalles; deja presionada una foto o video para Compartir, Borrar, Bloquear, Renombrar o ver sus Detalles. "
                 + "Deja presionada una foto para entrar a selección múltiple; con un solo elemento seleccionado, DETALLES muestra su título, fecha, tipo, duración, resolución, tamaño y ruta. Al mover/copiar se muestra un círculo girando hasta terminar.\n\n"
                 + "• Dentro de un álbum: ← regresa a Álbumes; los iconos de compartir "
                 + "y papelera abren la selección de fotos, y el menú ⋮ trae Mover, "
