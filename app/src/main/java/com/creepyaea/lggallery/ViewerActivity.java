@@ -783,14 +783,14 @@ public class ViewerActivity extends Activity {
     }
 
     private void updateFavBtn() {
-        boolean fav = MainActivity.favorites(this).contains(cur().uri.toString());
+        boolean fav = MainActivity.favorites(this).contains(MainActivity.canonicalFav(cur().uri.toString()));
         favStar.setText(fav ? "★" : "☆");
         favStar.setTextColor(fav ? 0xFFFFD54F : Color.WHITE);
     }
 
     private void toggleFavorite() {
         Set<String> favs = MainActivity.favorites(this);
-        String key = cur().uri.toString();
+        String key = MainActivity.canonicalFav(cur().uri.toString());
         if (favs.contains(key)) favs.remove(key); else favs.add(key);
         MainActivity.prefs(this).edit().putStringSet("favs", favs).apply();
         Media.dataDirty = true;

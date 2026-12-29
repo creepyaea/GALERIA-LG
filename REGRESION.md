@@ -397,3 +397,30 @@ su prueba en dispositivo, salvo lo que él ya confirmó en mensajes previos.
       pantalla por pantalla, barras sin tapar controles.
 - [ ] Android 17+: sin garantía hasta que exista y se pruebe;
       targetSdk 36.
+
+## v46 (2026-12-29) — Favoritos compartidos con el Reproductor
+- FavoritesProvider exportado (autoridad
+  com.creepyaea.lggallery.favoritos): solo acepta llamadas de
+  Galería y Reproductor (paquete verificado); lee/escribe el
+  mismo conjunto "favs". URI canónica content://media/external/…
+  para que volumen real del Reproductor y "external" coincidan.
+- [ ] ★ en el Reproductor v50 → el video aparece en Favoritos;
+      quitarlo allá lo quita aquí, y viceversa con ★ del visor.
+- [ ] Favoritos viejos de la Galería se siguen viendo igual.
+- [ ] Confirmadas v43/v45: colores, menú rosa, Ayuda rojo oscuro,
+      video de álbum grande + siguiente, transición giratoria,
+      fondo negro, paginador, borrar permanente, mover/copiar.
+- Sin subir a GitHub (pedido de Tadeo).
+
+## v47
+- [ ] Papelera negra principal funcional en Álbumes/Videos/Favoritos.
+- [ ] Video ★ en reproductor aparece en Favoritos Galería.
+
+## v48
+- [ ] ★ marcado en Reproductor v52 aparece en Favoritos; quitarlo lo quita.
+- [ ] Papelera negra principal funcional; favoritos viejos visibles.
+
+## v49
+- [ ] Carpeta PC en Pictures con 2 subcarpetas: abrir, esperar
+  segundos, álbumes/videos visibles y reproducibles.
+- [ ] Favoritos del reproductor visibles; papelera negra principal.

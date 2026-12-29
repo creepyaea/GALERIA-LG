@@ -131,8 +131,62 @@ public class MainActivity extends Activity {
     public static SharedPreferences prefs(Activity a) {
         return a.getSharedPreferences("galeria", MODE_PRIVATE);
     }
+    /** v46: URI canónica de favorito: el Reproductor usa el volumen
+     *  real (external_primary/UUID) y la Galería "external"; sin
+     *  normalizar, la misma foto/video serían favoritos distintos. */
+    public static String canonicalFav(String s) {
+        if (s == null) return "";
+        try {
+            android.net.Uri u = android.net.Uri.parse(s);
+            java.util.List<String> seg = u.getPathSegments();
+            if ("media".equals(u.getAuthority()) && seg.size() >= 4
+                    && ("video".equals(seg.get(seg.size() - 3))
+                        || "images".equals(seg.get(seg.size() - 3)))) {
+                return "content://media/external/" + seg.get(seg.size() - 3)
+                        + "/media/" + seg.get(seg.size() - 1);
+            }
+        } catch (Exception ignored) {}
+        return s;
+    }
     public static Set<String> favorites(Activity a) {
-        return new HashSet<>(prefs(a).getStringSet("favs", new HashSet<>()));
+        Set<String> out = new HashSet<>();
+        for (String s : prefs(a).getStringSet("favs", new HashSet<>()))
+            out.add(canonicalFav(s));
+        // v48: también el archivo compartido Download/LGApps/
+        // favoritos.txt que escribe el Reproductor (tercera vía).
+        try (android.database.Cursor c = a.getContentResolver().query(
+                android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                new String[]{android.provider.MediaStore.Downloads._ID},
+                android.provider.MediaStore.Downloads.DISPLAY_NAME + "=? AND "
+                        + android.provider.MediaStore.Downloads.RELATIVE_PATH + " LIKE ?",
+                new String[]{"favoritos.txt", "%LGApps%"}, null)) {
+            while (c != null && c.moveToNext()) {
+                android.net.Uri u = android.content.ContentUris.withAppendedId(
+                        android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        c.getLong(0));
+                try (java.io.BufferedReader r = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(
+                                a.getContentResolver().openInputStream(u), "UTF-8"))) {
+                    String line;
+                    while ((line = r.readLine()) != null)
+                        if (!line.trim().isEmpty()) out.add(canonicalFav(line.trim()));
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+        try {
+            java.io.File f = new java.io.File(
+                    android.os.Environment.getExternalStoragePublicDirectory(
+                            android.os.Environment.DIRECTORY_DOWNLOADS),
+                    "LGApps/favoritos.txt");
+            if (f.exists()) try (java.io.BufferedReader r =
+                    new java.io.BufferedReader(new java.io.InputStreamReader(
+                            new java.io.FileInputStream(f), "UTF-8"))) {
+                String line;
+                while ((line = r.readLine()) != null)
+                    if (!line.trim().isEmpty()) out.add(canonicalFav(line.trim()));
+            }
+        } catch (Exception ignored) {}
+        return out;
     }
     public static Set<String> locked(Activity a) {
         return new HashSet<>(prefs(a).getStringSet("locked", new HashSet<>()));
@@ -569,6 +623,14 @@ public class MainActivity extends Activity {
         topBar.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         topBar.addView(cameraBtn());
+        if (mode == M_ALBUMS || mode == M_VIDEOS || mode == M_FAVORITES) {
+            ImageButton trashMain = barIcon(R.drawable.ic_trash, "Borrar", Color.BLACK); // v47 negro principal
+            trashMain.setOnClickListener(v -> {
+                if (mode == M_ALBUMS) enterAlbumSelection("BORRAR");
+                else enterMediaSelection("BORRAR", null);
+            });
+            topBar.addView(trashMain);
+        }
         ImageButton more = barIcon(R.drawable.ic_more, "Más opciones", 0xFF00E676); // v43 verde
         more.setOnClickListener(this::showOverflow);
         topBar.addView(more);
@@ -989,6 +1051,7 @@ public class MainActivity extends Activity {
 
     // ---------- Datos ----------
     private void load() {
+        Media.onScanDone = () -> runOnUiThread(this::load); // v49
         new Thread(() -> {
             List<Media.Item> items = Media.loadAll(this);
             runOnUiThread(() -> { all = items; showMode(); });
@@ -1111,7 +1174,7 @@ public class MainActivity extends Activity {
             case M_FAVORITES: {
                 title.setText("Favoritos");
                 Set<String> favs = favorites(this);
-                showGrid(filter(it -> favs.contains(it.uri.toString())),
+                showGrid(filter(it -> favs.contains(canonicalFav(it.uri.toString()))),
                         "Aún no tienes favoritos.\nMarca una foto con ★ en el visor.");
                 break;
             }
@@ -2656,7 +2719,7 @@ public class MainActivity extends Activity {
 
     private void toggleFavorite(Media.Item it) {
         Set<String> favs = favorites(this);
-        String key = it.uri.toString();
+        String key = canonicalFav(it.uri.toString());
         if (favs.contains(key)) favs.remove(key); else favs.add(key);
         prefs(this).edit().putStringSet("favs", favs).apply();
         showMode();

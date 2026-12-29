@@ -1,3 +1,6 @@
+
+## v46 (2026-12-29)
+Favoritos compartidos con el Reproductor v50: FavoritesProvider (com.creepyaea.lggallery.favoritos, solo Galería/Reproductor) sobre el mismo conjunto de favoritos, con URI canónica. Sin subir a GitHub.
 ## v45 restaurada (2026-12-29)
 
 La v44 Android 10+ se cerraba al abrir en Android 16; v45 restaura el código v43 (minSdk 33, Android 13-16) sin la capa Compat. Pendiente prueba de Tadeo.
@@ -657,3 +660,19 @@ como actualización y conserva ajustes. Sin cambios visuales.
   GitHub solo sube texto; decodificar con `base64 -d` para obtener
   el APK instalable). SHA-256 del APK en `releases/README.md`.
 - Android 10-12 sin probar en dispositivo (Tadeo prueba 13 y 16).
+
+## v47.0 — papelera negra principal, sync favoritos
+- Icono papelera NEGRO en barra principal (Álbumes/Videos/Favoritos): Álbumes entra a selección Borrar álbumes; Videos/Favoritos a selección Borrar elementos.
+- Causa sync: canonicalFav revisaba segmento -2 ("media") en vez de -3 ("video/images"); URI external_primary no coincidía con external. Corregido; favoritos viejos canonicalizados al leer. Sin GitHub.
+
+## v48.0 (2026-12-29)
+- Favoritos del Reproductor por tres vías: `FavoritesProvider` sin restricción por paquete y con `commit()`, `FavoritesReceiver` por broadcast explícito, y lectura del archivo compartido `Download/LGApps/favoritos.txt` en `favorites()`.
+- Papelera negra en barra principal (v47) se conserva. Sin subir a GitHub.
+
+## v49.0 (2026-12-29)
+- Videos copiados por PC a Pictures/<carpeta>/<subcarpeta> no aparecían:
+  no indexados en MediaStore.Video. Al cargar se pide escaneo de
+  Pictures/Movies/DCIM/Download (máx. 1/min) y al terminar se recarga
+  una vez. Respaldo MediaStore.Files (video por tipo/mime/extensión,
+  rutas anidadas, MATCH_PENDING incluido), álbum = subcarpeta.
+  Sin fecha de toma usa max(DATE_MODIFIED, DATE_ADDED). Sin GitHub.

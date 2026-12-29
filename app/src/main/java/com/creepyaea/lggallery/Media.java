@@ -90,14 +90,101 @@ public final class Media {
             MediaStore.MediaColumns.WIDTH,
             MediaStore.MediaColumns.HEIGHT,
             MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.RELATIVE_PATH
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DATE_ADDED
     };
+
+
+    // v49: videos copiados por PC a Pictures/<carpeta>/<subcarpeta>
+    // a veces no quedan indexados en MediaStore.Video y no salían en
+    // ninguna app. Al cargar se pide escaneo de raíces públicas y al
+    // terminar se recarga una vez; respaldo MediaStore.Files.
+    public static Runnable onScanDone;
+    private static long lastScanMs = 0;
+    static synchronized void scanRoots(Context ctx) {
+        long now = System.currentTimeMillis();
+        if (now - lastScanMs < 60000) return;
+        lastScanMs = now;
+        try {
+            java.util.List<String> paths = new ArrayList<>();
+            for (String d : new String[]{android.os.Environment.DIRECTORY_PICTURES,
+                    android.os.Environment.DIRECTORY_MOVIES,
+                    android.os.Environment.DIRECTORY_DCIM,
+                    android.os.Environment.DIRECTORY_DOWNLOADS}) {
+                java.io.File f = android.os.Environment
+                        .getExternalStoragePublicDirectory(d);
+                if (f != null) paths.add(f.getAbsolutePath());
+            }
+            final int[] left = {paths.size()};
+            android.media.MediaScannerConnection.scanFile(ctx,
+                    paths.toArray(new String[0]), null, (path, uri) -> {
+                        synchronized (Media.class) {
+                            if (--left[0] <= 0 && onScanDone != null) onScanDone.run();
+                        }
+                    });
+        } catch (Exception ignored) {}
+    }
+    private static void loadFilesFallback(Context ctx, List<Item> out) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (Item it : out) seen.add(it.uri.toString());
+        String[] proj = {MediaStore.Files.FileColumns._ID,
+                MediaStore.Files.FileColumns.DISPLAY_NAME,
+                MediaStore.Files.FileColumns.SIZE,
+                MediaStore.Files.FileColumns.DATE_MODIFIED,
+                MediaStore.Files.FileColumns.DATE_ADDED,
+                MediaStore.Files.FileColumns.RELATIVE_PATH,
+                MediaStore.Files.FileColumns.MIME_TYPE,
+                MediaStore.Files.FileColumns.WIDTH,
+                MediaStore.Files.FileColumns.HEIGHT};
+        String sel = "(" + MediaStore.Files.FileColumns.MEDIA_TYPE + "="
+                + MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO
+                + " OR " + MediaStore.Files.FileColumns.MIME_TYPE + " LIKE 'video/%'"
+                + " OR " + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE '%.mkv'"
+                + " OR " + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE '%.avi'"
+                + " OR " + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE '%.wmv'"
+                + " OR " + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE '%.flv'"
+                + " OR " + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE '%.ts'"
+                + " OR " + MediaStore.Files.FileColumns.DISPLAY_NAME + " LIKE '%.m4v')"
+                + " AND (" + MediaStore.Files.FileColumns.RELATIVE_PATH + " LIKE 'Pictures/%'"
+                + " OR " + MediaStore.Files.FileColumns.RELATIVE_PATH + " LIKE 'Movies/%'"
+                + " OR " + MediaStore.Files.FileColumns.RELATIVE_PATH + " LIKE 'DCIM/%'"
+                + " OR " + MediaStore.Files.FileColumns.RELATIVE_PATH + " LIKE 'Download/%')";
+        try {
+            android.os.Bundle args = new android.os.Bundle();
+            args.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, sel);
+            args.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
+            try (Cursor c = ctx.getContentResolver().query(
+                    MediaStore.Files.getContentUri("external"), proj, args, null)) {
+                while (c != null && c.moveToNext()) {
+                    Uri uri = ContentUris.withAppendedId(
+                            MediaStore.Files.getContentUri("external"), c.getLong(0));
+                    // mismo id en colección video = ya está en la lista
+                    Uri videoUri = ContentUris.withAppendedId(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
+                    if (seen.contains(videoUri.toString())
+                            || seen.contains(uri.toString())) continue;
+                    String rel = c.getString(5) == null ? "" : c.getString(5);
+                    String folder = rel.replaceAll("/+$", "");
+                    int slash = folder.lastIndexOf('/');
+                    folder = slash >= 0 ? folder.substring(slash + 1) : folder;
+                    if (folder.isEmpty()) folder = "Sin álbum";
+                    long taken = Math.max(c.getLong(3), c.getLong(4)) * 1000L;
+                    out.add(new Item(uri, c.getString(1), folder,
+                            "files:" + rel, taken, c.getLong(2),
+                            c.getInt(7), c.getInt(8), 0, true,
+                            c.getString(6), rel));
+                }
+            }
+        } catch (Exception ignored) {}
+    }
 
     /** Fotos + videos mezclados, más recientes primero. */
     public static List<Item> loadAll(Context ctx) {
+        scanRoots(ctx); // v49
         List<Item> out = new ArrayList<>();
         query(ctx, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, out);
         query(ctx, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, out);
+        loadFilesFallback(ctx, out); // v49
         Collections.sort(out, (a, b) -> Long.compare(b.dateTaken, a.dateTaken));
         return out;
     }
@@ -123,10 +210,14 @@ public final class Media {
             int iH = c.getColumnIndexOrThrow(PROJ[8]);
             int iMime = c.getColumnIndexOrThrow(PROJ[9]);
             int iPath = c.getColumnIndexOrThrow(PROJ[10]);
+            int iAdded = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED);
             int iDur = video ? c.getColumnIndex(MediaStore.Video.Media.DURATION) : -1;
             while (c.moveToNext()) {
                 long taken = c.getLong(iTaken);
-                if (taken <= 0) taken = c.getLong(iMod) * 1000L;
+                // v49: video copiado por PC sin fecha de toma: usar la
+                // más nueva entre modificado y agregado (Recientes)
+                if (taken <= 0) taken = Math.max(c.getLong(iMod),
+                        iAdded >= 0 ? c.getLong(iAdded) : 0) * 1000L;
                 String bucket = c.getString(iBucket);
                 out.add(new Item(
                         ContentUris.withAppendedId(collection, c.getLong(iId)),

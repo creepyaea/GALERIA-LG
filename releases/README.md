@@ -1,18 +1,16 @@
-# APK v45 (restaurada)
+# APK v49
 
-La v44 (Android 10+) se cerraba al abrir en Android 16. La v45
-restaura el código de la v43 que sí funcionaba (Android 13+,
-minSdk 33), solo con número de versión nuevo.
+Versión final de Galería (Android 13 a 16, minSdk 33 / targetSdk 36).
 
-El APK va codificado en base64: [`Galeria-v45.apk.b64`](Galeria-v45.apk.b64)
+El APK va codificado en base64: [`Galeria-v49.apk.b64`](Galeria-v49.apk.b64)
 
 Descarga directa del archivo codificado:
-https://raw.githubusercontent.com/creepyaea/GALERIA-LG/main/releases/Galeria-v45.apk.b64
+https://raw.githubusercontent.com/creepyaea/GALERIA-LG/main/releases/Galeria-v49.apk.b64
 
 ```sh
-base64 -d Galeria-v45.apk.b64 > Galeria.apk
+base64 -d Galeria-v49.apk.b64 > Galeria.apk
 ```
 
-- Tamaño: 904542 bytes
-- SHA-256: `1333ad692fdfb661472498e410bcb34e268345814f7c1f57ba444e1dc9043113`
+- Tamaño: 908638 bytes
+- SHA-256: `6a79d1aed355b7dc96da179c1903accd033950d025cb1063a672bdcf32d582b0`
 - Compatibilidad: Android 13 (API 33) a Android 16 (API 36).
