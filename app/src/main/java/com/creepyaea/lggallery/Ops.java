@@ -22,6 +22,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.webkit.MimeTypeMap;
 
+import java.io.File;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
@@ -349,6 +350,10 @@ public final class Ops {
         showProgress(a, verb, items.size());
         new Thread(() -> {
           try {
+            // v34: la carpeta destino debe existir FÍSICAMENTE (no solo
+            // como RELATIVE_PATH de MediaStore) para verse en gestores
+            // de archivos; también se quita un .nomedia si lo hubiera.
+            ensureAlbumFolder(a, dest);
             List<Media.Item> copied = new ArrayList<>();
             List<String> failedNames = new ArrayList<>();
             int fail = 0, n = 0;
@@ -838,11 +843,12 @@ public final class Ops {
     /**
      * Explicación breve (una vez) + diálogo de consentimiento de Android.
      * v25: los originales se ELIMINAN con createDeleteRequest. Antes se
-     * mandaban a la papelera (createTrashRequest) y el diálogo del
+     * mandaban a la papelera del sistema y el diálogo del
      * sistema decía «mover a la papelera», mensaje falso al mover: la
      * copia ya está en el destino y lo que falta es quitar el original.
      * Aplica a todo Mover (cuadrícula, visor y destino SAF), porque
-     * todos pasan por moveItems(). Borrar normal sigue a la papelera.
+     * todos pasan por moveItems(). Desde v33 Borrar normal también
+     * elimina permanentemente: nada va a la papelera.
      */
     private static void askDeleteOriginals(Activity a, List<Media.Item> copied) {
         Runnable launch = () -> {
@@ -1139,6 +1145,213 @@ public final class Ops {
         } catch (Exception e) {
             return errText(e) + " [archivo: " + it.name + "]";
         }
+    }
+
+
+    // ---------- Carpetas físicas de álbum (v34) ----------
+    /**
+     * Asegura que la carpeta del álbum exista de verdad en el
+     * almacenamiento y no esté oculta con .nomedia.
+     *
+     * Causa probable de «en la PC sí, en el gestor del teléfono no»:
+     * un álbum creado solo como RELATIVE_PATH de MediaStore no tiene
+     * carpeta física hasta que entra el primer archivo (y si se
+     * cancela el selector, nunca se crea); además los videos del
+     * álbum nuevo iban a Movies/<álbum> y las fotos a Pictures/<álbum>,
+     * así que en el gestor no se veía un solo álbum completo. Desde
+     * v34 el álbum nuevo vive en Pictures/<álbum> (fotos y videos) y
+     * esta rutina crea la carpeta aunque quede vacía:
+     * 1) SAF con la autorización guardada («Autorizar todo»), si hay;
+     * 2) mkdir directo (suele fallar con scoped storage, inofensivo);
+     * 3) inserción temporal IS_PENDING en MediaStore y borrado del
+     *    temporal: MediaProvider crea el directorio padre al insertar
+     *    y el directorio queda aunque el temporal se elimine.
+     * Nunca deja el temporal publicado en la galería.
+     */
+    public static boolean ensureAlbumFolder(Activity a, String relativePath) {
+        String dest = exactPath(relativePath);
+        boolean ok = false;
+        try {
+            Uri grant = findCoveringGrant(a, dest);
+            if (grant == null) grant = findGrantForParent(a, parentOf(dest));
+            if (grant != null) {
+                Uri folder = resolveSafFolder(a, grant, dest);
+                ok = folder != null;
+                if (ok) removeNoMediaSaf(a, grant, folder);
+            }
+        } catch (Throwable ignored) {}
+        try {
+            File dir = new File("/storage/emulated/0/" + dest);
+            if (dir.isDirectory()) ok = true;
+            else if (dir.mkdirs() && dir.isDirectory()) ok = true;
+            File nm = new File(dir, ".nomedia");
+            if (nm.isFile()) nm.delete();
+        } catch (Throwable ignored) {}
+        if (!ok) ok = ensureFolderViaPlaceholder(a, dest);
+        try {
+            android.media.MediaScannerConnection.scanFile(a,
+                    new String[]{"/storage/emulated/0/" + dest}, null, null);
+        } catch (Throwable ignored) {}
+        return ok;
+    }
+
+    private static void removeNoMediaSaf(Activity a, Uri tree, Uri folder) {
+        try {
+            String docId = DocumentsContract.getDocumentId(folder);
+            Uri nm = findSafChild(a, tree, docId, ".nomedia", false);
+            if (nm != null)
+                DocumentsContract.deleteDocument(a.getContentResolver(), nm);
+        } catch (Throwable ignored) {}
+    }
+
+    /** Inserta un temporal pendiente solo para que MediaProvider cree
+     *  el directorio del álbum; luego lo elimina (es propio, sin
+     *  consentimiento). El temporal nunca se publica (IS_PENDING=1). */
+    private static boolean ensureFolderViaPlaceholder(Activity a, String dest) {
+        String primary = dest.split("/")[0];
+        boolean video = primary.equals("Movies");
+        if (!video && !primary.equals("Pictures") && !primary.equals("DCIM")
+                && !primary.equals("Download")) return false;
+        Uri tmp = null;
+        try {
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.MediaColumns.DISPLAY_NAME,
+                    ".galeria-temporal-" + System.currentTimeMillis()
+                            + (video ? ".mp4" : ".jpg"));
+            cv.put(MediaStore.MediaColumns.MIME_TYPE,
+                    video ? "video/mp4" : "image/jpeg");
+            cv.put(MediaStore.MediaColumns.RELATIVE_PATH, dest);
+            cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
+            Uri collection = video
+                    ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+            tmp = a.getContentResolver().insert(collection, cv);
+            if (tmp == null) return false;
+            try (OutputStream out = a.getContentResolver().openOutputStream(tmp)) {
+                if (out != null) { out.write(new byte[]{0}); out.flush(); }
+            } catch (Throwable ignored) {}
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (tmp != null) {
+                try { a.getContentResolver().delete(tmp, null, null); }
+                catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static String normalizeFolder(String folder) {
+        String f = folder == null ? "" : folder.replace('\\', '/').trim();
+        while (f.startsWith("/")) f = f.substring(1);
+        while (f.endsWith("/")) f = f.substring(0, f.length() - 1);
+        return f;
+    }
+
+    /** Nunca se borra una raíz primaria (Pictures, Download…) ni la raíz. */
+    private static boolean deletableFolder(String folder) {
+        String f = normalizeFolder(folder);
+        if (!f.contains("/")) return false;
+        String first = f.split("/")[0];
+        return !(f.equalsIgnoreCase("Pictures") || f.equalsIgnoreCase("Movies")
+                || f.equalsIgnoreCase("DCIM") || f.equalsIgnoreCase("Download"))
+                && !first.equals("..") && !f.contains("/../");
+    }
+
+    private static boolean trashOrTempName(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.US);
+        return n.startsWith(".trashed-") || n.startsWith(".pending-")
+                || n.equals(".nomedia") || n.startsWith(".galeria-temporal-");
+    }
+
+    /** Resuelve una carpeta SAF EXISTENTE sin crearla (para borrar). */
+    private static Uri resolveExistingSafFolder(Activity a, Uri tree, String dest) {
+        try {
+            String docId = DocumentsContract.getTreeDocumentId(tree);
+            Uri folder = DocumentsContract.buildDocumentUriUsingTree(tree, docId);
+            for (String seg : remainingSegments(tree, dest)) {
+                Uri child = findSafChild(a, tree, docId, seg, true);
+                if (child == null) return null;
+                folder = child;
+                docId = DocumentsContract.getDocumentId(child);
+            }
+            return folder;
+        } catch (Throwable ignored) { return null; }
+    }
+
+    /**
+     * v34: borra por completo las carpetas de álbum ya vacías (tras
+     * eliminar permanentemente sus elementos), incluidos gemelos
+     * Pictures/X, Movies/X y Download/X que pase el llamador.
+     * Solo borra la carpeta si está vacía o solo contiene restos
+     * .trashed-/.pending-/.nomedia; si tiene otros archivos la deja
+     * intacta y la reporta. Sin autorización SAF ni acceso directo
+     * también la reporta, para pedir «Autorizar todo».
+     * @return carpetas que NO se pudieron eliminar.
+     */
+    public static List<String> deleteEmptyAlbumFolders(Activity a,
+                                                       List<String> folders) {
+        List<String> remaining = new ArrayList<>();
+        if (folders == null) return remaining;
+        for (String raw : folders) {
+            String folder = normalizeFolder(raw);
+            if (!deletableFolder(folder)) continue;
+            if (deleteFolderSaf(a, folder) || deleteFolderDirect(folder)
+                    || !new File("/storage/emulated/0/" + folder).exists())
+                continue;
+            if (!remaining.contains(folder)) remaining.add(folder);
+        }
+        return remaining;
+    }
+
+    private static boolean deleteFolderSaf(Activity a, String folder) {
+        try {
+            Uri grant = findGrantForParent(a, parentOf(folder));
+            if (grant == null) grant = findCoveringGrant(a, folder);
+            if (grant == null) return false;
+            Uri dir = resolveExistingSafFolder(a, grant, folder);
+            if (dir == null) return true; // ya no existe
+            String docId = DocumentsContract.getDocumentId(dir);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    grant, docId);
+            List<Uri> trashChildren = new ArrayList<>();
+            try (Cursor c = a.getContentResolver().query(children, new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE},
+                    null, null, null)) {
+                if (c != null) while (c.moveToNext()) {
+                    String name = c.getString(1);
+                    boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR
+                            .equals(c.getString(2));
+                    if (isDir || !trashOrTempName(name)) return false;
+                    trashChildren.add(DocumentsContract
+                            .buildDocumentUriUsingTree(grant, c.getString(0)));
+                }
+            }
+            for (Uri child : trashChildren)
+                DocumentsContract.deleteDocument(a.getContentResolver(), child);
+            boolean gone = DocumentsContract.deleteDocument(
+                    a.getContentResolver(), dir);
+            return gone || resolveExistingSafFolder(a, grant, folder) == null;
+        } catch (Throwable ignored) { return false; }
+    }
+
+    private static boolean deleteFolderDirect(String folder) {
+        try {
+            File dir = new File("/storage/emulated/0/" + folder);
+            if (!dir.exists()) return true;
+            if (!dir.isDirectory()) return false;
+            File[] kids = dir.listFiles();
+            if (kids != null) {
+                for (File k : kids)
+                    if (k.isDirectory() || !trashOrTempName(k.getName()))
+                        return false;
+                for (File k : kids) k.delete();
+            }
+            return dir.delete() || !dir.exists();
+        } catch (Throwable ignored) { return false; }
     }
 
     private static void scanPaths(Activity a, String[] paths) {

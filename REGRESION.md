@@ -4,6 +4,39 @@ Lista de problemas reportados por Tadeo con la ruta exacta que los dispara.
 Un punto solo se marca cerrado cuando Tadeo lo confirma en su teléfono;
 que compile no lo cierra. Recheck de toda la lista antes de cada entrega.
 
+Estado al entregar v34 (2026-12-28): Tadeo pidió contorno amarillo
+brilloso muy mini en las letras azules; revisar si de veras se
+elimina permanente porque aún encontró `.trashed`; revisar que los
+álbumes creados no queden ocultos (no aparecían en sus gestores,
+sí en PC); y que eliminar carpeta la elimine por completo. v34:
+mini contorno amarillo brilloso #FFF200 ~0.025x; auditoría sin
+papelera en el código y limpieza opcional de `.trashed` viejos en
+Ajustes → LIMPIEZA (cantidad/tamaño, confirmación, permanente);
+Nuevo álbum crea carpeta física Pictures/<nombre> (fotos y videos
+juntos, sin .nomedia, escaneo) aunque se cancele el selector;
+borrar álbum elimina también carpeta vacía y gemelos, pidiendo
+«Autorizar todo» si hace falta y dejando pendiente en Ajustes si
+se cancela. ABIERTO hasta su prueba en el Redmi y en PC.
+
+Estado al entregar v33 (2026-12-28): Tadeo reportó que los elementos
+movidos/copiados y luego eliminados (y los eliminados en general) se
+quedan ocultos en el celular pero al conectar a la PC aparecen como
+`.trashed-`, y ni en el gestor de archivos se ven; pidió que la app
+elimine permanente. También mini contorno rojo en las letras azules
+de álbum, porque se ven muy oscuras. v33: Borrar SIEMPRE permanente
+con createDeleteRequest en cuadrícula/selección, álbumes (presión
+larga y selección), visor; mover originales y SAF ya eran
+permanentes; diálogo «¿Eliminar N elemento(s) permanentemente? No se
+podrán recuperar.»; Ayuda actualizada; sin createTrashRequest en el
+código. Los `.trashed-` anteriores NO se limpian solos (borrar desde
+PC o esperar vencimiento de 30 días). Letras de álbum azul rey con
+mini contorno rojo ~0.03x. Probar: borrar foto/video desde selección,
+presión larga y visor; borrar un álbum; cancelar en diálogo de la app
+y en el de Android (no debe borrar); conectar a PC y confirmar que lo
+nuevo borrado ya no aparece como .trashed-; azul rey con mini contorno
+rojo legible en portadas claras/oscuras, destino y preferidos.
+ABIERTO hasta su prueba.
+
 Estado al entregar v30 (2026-12-28): Tadeo reportó que al mover
 elementos de Download a otras carpetas la app se sale con error; pidió
 contorno blanco muy delgado en la letra roja, verde lateral menos
@@ -273,3 +306,18 @@ su prueba en dispositivo, salvo lo que él ya confirmó en mensajes previos.
 - [ ] Nombre y conteo de cada álbum en azul rey sin contorno (ya no se ve blanco), legible sobre portadas oscuras y claras, 2 y 6 columnas.
 - [ ] Mismo azul rey en mosaicos de «Seleccione el destino» y álbumes preferidos.
 - [ ] Resto sin cambio v31: letra negra con contorno blanco delgado, rojo solo en menús/diálogos blancos, cajón por gesto, Ajustes amarillo.
+
+## v33 (2026-12-28) — para probar en teléfono
+- [ ] Borrar foto/video (selección, presión larga, visor) dice «permanentemente» y al conectar a la PC ya no aparece como .trashed-.
+- [ ] Borrar álbum completo y varios álbumes: permanente, con aviso de no recuperable.
+- [ ] Cancelar en el diálogo de la app o en el de Android no borra nada y los mosaicos regresan.
+- [ ] Nombre/conteo de álbum azul rey con mini contorno rojo, ya no se ve oscuro; igual en destino/preferidos.
+- [ ] Los .trashed- viejos siguen ahí (la app no los limpia): borrarlos desde la PC si quiere.
+
+## v34 (2026-12-28) — para probar en teléfono
+- [ ] Nombre/conteo de álbum azul rey con mini contorno amarillo brilloso, muy delgado; igual en destino/preferidos.
+- [ ] Ajustes → LIMPIEZA → Limpiar archivos .trashed viejos: muestra cantidad/tamaño o «sin archivos»; al eliminar y conectar a PC ya no aparecen esos .trashed-.
+- [ ] Borrar foto/video nuevo y conectar a PC: no aparece .trashed- nuevo.
+- [ ] Nuevo álbum: la carpeta Pictures/<nombre> aparece en el gestor de archivos aunque canceles el selector; con fotos y videos juntos en esa carpeta.
+- [ ] Borrar un álbum (presión larga y selección): elementos y carpeta eliminados por completo, incluidos gemelos Pictures/Movies/Download; si pide Autorizar todo, conceder y verificar en gestor y PC.
+- [ ] Cancelar la autorización de carpeta: queda pendiente en Ajustes → LIMPIEZA y desde ahí se puede completar.

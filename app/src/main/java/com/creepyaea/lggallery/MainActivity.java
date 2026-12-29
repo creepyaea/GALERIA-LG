@@ -16,6 +16,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.provider.MediaStore;
@@ -87,6 +88,9 @@ public class MainActivity extends Activity {
     private Set<String> lockedCache = new HashSet<>();
     private LinearLayout topBar;
     private String pendingNewAlbum;
+    // v34: carpetas del álbum(es) que se está borrando, para eliminar
+    // también la carpeta vacía (y gemelos) tras el borrado permanente.
+    private List<String> pendingDeleteFolders;
     // v10: pantalla "Seleccione el destino" (captura LG) para Mover/Copiar.
     private String destAction;            // "MOVER" o "COPIAR"
     private List<Media.Item> destItems;
@@ -154,9 +158,11 @@ public class MainActivity extends Activity {
     }
     private boolean showLocked() { return prefs(this).getBoolean("showLocked", false); }
     private boolean showDuration() { return prefs(this).getBoolean("showDuration", true); }
-    // v25: Borrar siempre usa la papelera del sistema. La opción de
-    // eliminar permanentemente se retiró de Ajustes a pedido de Tadeo;
-    // la preferencia vieja se limpia al abrir la app (ver onCreate).
+    // v33: Borrar SIEMPRE elimina PERMANENTEMENTE (createDeleteRequest),
+    // sin papelera: lo borrado a la papelera quedaba como archivos
+    // .trashed- ocultos en el teléfono pero visibles al conectar a la
+    // PC. Sin opción en Ajustes; la preferencia vieja se limpia al
+    // abrir la app (ver onCreate).
     private int albumColumns() { return clampCols(prefs(this).getInt("albumColumns", 3)); }
     private int mediaColumns() {
         return clampCols(prefs(this).getInt("mediaColumns", prefs(this).getInt("columns", 3)));
@@ -194,9 +200,9 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        // v25: ya no existe «Eliminar permanentemente» en Ajustes; si
-        // quedó activado de una versión anterior, se vuelve al borrado
-        // normal a la papelera del sistema.
+        // v25/v33: no existe opción de borrado en Ajustes; desde v33
+        // Borrar siempre es permanente, así que la preferencia vieja
+        // «deletePermanent» ya no manda nada y se limpia.
         if (prefs(this).contains("deletePermanent"))
             prefs(this).edit().remove("deletePermanent").apply();
         // Predictive back (Android 13+): sin registrar este callback, el sistema
@@ -845,7 +851,8 @@ public class MainActivity extends Activity {
                 exitMediaSelection();
                 break;
             case "BORRAR":
-                confirmTrash(items, "¿Eliminar " + items.size() + " elemento(s)?");
+                confirmDeletePermanent(items, "¿Eliminar " + items.size()
+                        + " elemento(s) permanentemente? No se podrán recuperar.");
                 break;
             case "MOVER":
             case "COPIAR":
@@ -1261,10 +1268,11 @@ public class MainActivity extends Activity {
         glp.gravity = Gravity.BOTTOM;
         f.addView(grad, glp);
 
-        // v32: nombre y conteo del álbum en azul rey, sin contorno
-        // (antes blanco con contorno blanco: se veía muy blanco).
+        // v32: nombre y conteo del álbum en azul rey (antes blanco con
+        // contorno blanco: se veía muy blanco). v34: mini contorno
+        // AMARILLO BRILLOSO muy delgado (~0.025x), pedido de Tadeo.
         OutlineTextView albumLabel = new OutlineTextView(this);
-        albumLabel.setOutlineEnabled(false);
+        albumLabel.setOutline(OutlineTextView.BRIGHT_YELLOW, 0.025f);
         albumLabel.setTextColor(OutlineTextView.ROYAL_BLUE);
         h.label = albumLabel;
         h.label.setMaxLines(2);
@@ -2203,6 +2211,11 @@ public class MainActivity extends Activity {
     private void newAlbumDialog() {
         showNewAlbumDialog(name -> {
             pendingNewAlbum = name;
+            // v34: crear la carpeta física Pictures/<nombre> desde ya,
+            // aunque se cancele el selector, para que se vea en el
+            // gestor de archivos (antes solo existía si entraba un
+            // archivo, y los videos iban a Movies/<nombre>).
+            new Thread(() -> Ops.ensureAlbumFolder(this, "Pictures/" + name)).start();
             Intent i = new Intent(MediaStore.ACTION_PICK_IMAGES);
             i.setType("*/*");
             i.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, 50);
@@ -2240,9 +2253,11 @@ public class MainActivity extends Activity {
                 .setItems(new String[]{"Compartir", "Borrar", "Renombrar",
                         "Detalles"}, (d, which) -> {
                     if (which == 0) shareItems(a.items, "Compartir álbum");
-                    else if (which == 1) confirmTrash(a.items,
-                            "¿Eliminar todo el álbum \"" + a.name + "\" (" + a.count
-                                    + " elementos)?");
+                    else if (which == 1) confirmDeletePermanent(a.items,
+                            "¿Eliminar permanentemente todo el álbum \"" + a.name
+                                    + "\" (" + a.count + " elementos) y su carpeta? "
+                                    + "No se podrán recuperar.",
+                            albumFoldersFor(java.util.Collections.singletonList(a)));
                     else if (which == 2) renameAlbumDialog(a);
                     else albumDetails(a);
                 }).show();
@@ -2411,8 +2426,9 @@ public class MainActivity extends Activity {
                     List<Media.Item> one = Collections.singletonList(it);
                     switch (which) {
                         case 0: shareItems(one, "Compartir"); break;
-                        case 1: confirmTrash(one,
-                                "¿Eliminar \"" + it.name + "\"?"); break;
+                        case 1: confirmDeletePermanent(one,
+                                "¿Eliminar permanentemente \"" + it.name
+                                        + "\"? No se podrá recuperar."); break;
                         case 2: toggleLocked(it); break;
                         case 3: Ops.renameItem(this, it, (ok, fail, error) -> {
                             if (fail == 0) {
@@ -2476,28 +2492,66 @@ public class MainActivity extends Activity {
 
     private boolean deletePermissionGatePassed = false;
 
-    private void confirmTrash(List<Media.Item> items, String msg) {
-        if (items.isEmpty()) return;
+    private void confirmDeletePermanent(List<Media.Item> items, String msg) {
+        confirmDeletePermanent(items, msg, null);
+    }
+
+    /** folders != null solo al borrar álbum(es): tras eliminar los
+     *  elementos se borra también la carpeta vacía y sus gemelos. */
+    private void confirmDeletePermanent(List<Media.Item> items, String msg,
+                                        List<String> folders) {
+        if (items.isEmpty() && (folders == null || folders.isEmpty())) return;
         if (!deletePermissionGatePassed
                 && !hasFullMediaAccess() && hasPartialMediaAccess()) {
             final String msg0 = msg;
             withMediaPermission("eliminar", () -> {
                 deletePermissionGatePassed = true;
-                confirmTrash(items, msg0);
+                confirmDeletePermanent(items, msg0, folders);
             });
             return;
         }
         deletePermissionGatePassed = false;
         if (!hasPermission()) { withMediaPermission("eliminar", () -> {}); return; }
         new AlertDialog.Builder(this, R.style.DialogAnimTheme)
-                .setTitle("Eliminar")
+                .setTitle("Eliminar permanentemente")
                 .setMessage(msg)
                 .setNegativeButton("Cancelar", null)
-                .setPositiveButton("Eliminar", (d, w) -> trash(items))
+                .setPositiveButton("Eliminar", (d, w) -> {
+                    pendingDeleteFolders = folders;
+                    if (items.isEmpty()) {
+                        // Álbum sin elementos: solo queda la carpeta.
+                        List<String> f = pendingDeleteFolders;
+                        pendingDeleteFolders = null;
+                        cleanupAlbumFolders(f, true);
+                    } else deletePermanent(items);
+                })
                 .show();
     }
 
-    private void trash(List<Media.Item> items) {
+    /** Carpetas reales de los álbumes + gemelos Pictures/Movies/Download. */
+    private List<String> albumFoldersFor(List<Media.Album> albums) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (Media.Album a : albums) {
+            for (Media.Item it : a.items) {
+                String rel = it.relativePath == null ? ""
+                        : it.relativePath.replace('\\', '/').trim();
+                while (rel.startsWith("/")) rel = rel.substring(1);
+                while (rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
+                if (!rel.contains("/")) continue; // raíz primaria: no se borra
+                out.add(rel);
+                String[] parts = rel.split("/", 2);
+                if (parts[0].equalsIgnoreCase("Pictures")
+                        || parts[0].equalsIgnoreCase("Movies")
+                        || parts[0].equalsIgnoreCase("Download")) {
+                    for (String primary : new String[]{"Pictures", "Movies", "Download"})
+                        out.add(primary + "/" + parts[1]);
+                }
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    private void deletePermanent(List<Media.Item> items) {
         // v12: transición al eliminar (mosaicos se encogen/desvanecen)
         // antes de pedir la confirmación del sistema. Si el usuario
         // cancela en el diálogo del sistema, onActivityResult restaura.
@@ -2519,14 +2573,15 @@ public class MainActivity extends Activity {
     }
 
     private void launchDelete(List<Media.Item> items) {
-        // v25: Borrar siempre va a la papelera del sistema con la
-        // confirmación manual de Android (sin MANAGE_MEDIA ni opción
-        // de eliminar permanentemente).
+        // v33: Borrar elimina PERMANENTEMENTE con la confirmación
+        // manual de Android (createDeleteRequest). Nada va a la
+        // papelera: así no quedan archivos .trashed- ocultos en el
+        // teléfono que luego aparecen al conectar a la PC.
         List<Uri> uris = new ArrayList<>();
         for (Media.Item it : items) uris.add(it.uri);
         try {
-            PendingIntent pi = MediaStore.createTrashRequest(
-                    getContentResolver(), uris, true);
+            PendingIntent pi = MediaStore.createDeleteRequest(
+                    getContentResolver(), uris);
             startIntentSenderForResult(pi.getIntentSender(), 42, null, 0, 0, 0);
         } catch (Exception e) {
             restoreTiles();
@@ -2553,10 +2608,169 @@ public class MainActivity extends Activity {
             return;
         }
         List<Media.Item> items = new ArrayList<>();
+        List<Media.Album> chosen = new ArrayList<>();
         for (Media.Album a : visibleAlbums())
-            if (selectedAlbums.contains(a.id)) items.addAll(a.items);
-        confirmTrash(items, "¿Eliminar " + selectedAlbums.size() + " álbum(es) ("
-                + items.size() + " elementos)?");
+            if (selectedAlbums.contains(a.id)) { chosen.add(a); items.addAll(a.items); }
+        confirmDeletePermanent(items, "¿Eliminar permanentemente "
+                + selectedAlbums.size() + " álbum(es) (" + items.size()
+                + " elementos) y su(s) carpeta(s)? No se podrán recuperar.",
+                albumFoldersFor(chosen));
+    }
+
+
+    // ---------- Limpieza .trashed y carpetas vacías (v34) ----------
+    /**
+     * Busca archivos en la papelera del sistema (IS_TRASHED, los
+     * .trashed- que se ven en la PC) y ofrece eliminarlos
+     * PERMANENTEMENTE. Desde v33 Borrar ya no crea .trashed- nuevos
+     * (createDeleteRequest en cuadrícula/selección/álbumes/visor y
+     * originales al mover; SAF deleteDocument); los que queden son de
+     * antes de v33 o de otras apps. No se borra nada sin confirmación
+     * en la app y en el diálogo de Android.
+     */
+    private void cleanTrashedDialog() {
+        Toast.makeText(this, "Buscando archivos .trashed…", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            List<Uri> uris = new ArrayList<>();
+            long[] totalSize = {0};
+            String[] err = {null};
+            Uri[] collections = {MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI};
+            for (Uri collection : collections) {
+                try {
+                    Bundle args = new Bundle();
+                    args.putInt(MediaStore.QUERY_ARG_MATCH_TRASHED,
+                            MediaStore.MATCH_ONLY);
+                    try (Cursor c = getContentResolver().query(collection,
+                            new String[]{MediaStore.MediaColumns._ID,
+                                    MediaStore.MediaColumns.SIZE},
+                            args, null)) {
+                        if (c == null) continue;
+                        while (c.moveToNext()) {
+                            Uri u = android.content.ContentUris
+                                    .withAppendedId(collection, c.getLong(0));
+                            if (!uris.contains(u)) {
+                                uris.add(u);
+                                totalSize[0] += Math.max(0, c.getLong(1));
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    if (err[0] == null) err[0] = t.getClass().getSimpleName()
+                            + (t.getMessage() != null ? ": " + t.getMessage() : "");
+                }
+            }
+            runOnUiThread(() -> {
+                if (uris.isEmpty()) {
+                    new AlertDialog.Builder(this, R.style.DialogAnimTheme)
+                            .setTitle("Sin archivos .trashed")
+                            .setMessage("No se encontraron fotos ni videos en "
+                                    + "la papelera del sistema. Borrar en esta "
+                                    + "app ya es permanente y no crea archivos "
+                                    + ".trashed- nuevos."
+                                    + (err[0] != null ? "\n\nAviso: " + err[0] : ""))
+                            .setPositiveButton("OK", null)
+                            .show();
+                    return;
+                }
+                new AlertDialog.Builder(this, R.style.DialogAnimTheme)
+                        .setTitle("Limpiar archivos .trashed viejos")
+                        .setMessage("Se encontraron " + uris.size()
+                                + " archivo(s) en la papelera del sistema ("
+                                + Media.fmtSize(totalSize[0]) + "). Son de "
+                                + "borrados anteriores o de otras apps.\n\n"
+                                + "¿Eliminarlos permanentemente? No se podrán "
+                                + "recuperar y ya no aparecerán en la PC.")
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Eliminar", (d, w) -> {
+                            try {
+                                PendingIntent pi = MediaStore.createDeleteRequest(
+                                        getContentResolver(), uris);
+                                startIntentSenderForResult(pi.getIntentSender(),
+                                        43, null, 0, 0, 0);
+                            } catch (Exception e) {
+                                Toast.makeText(this, "No se pudo limpiar: "
+                                        + e.getMessage(), Toast.LENGTH_LONG).show();
+                            }
+                        })
+                        .show();
+            });
+        }).start();
+    }
+
+    private List<String> pendingCleanupFolders() {
+        List<String> out = new ArrayList<>();
+        String raw = prefs(this).getString("pendingFolderCleanup", "");
+        for (String f : raw.split("\\n"))
+            if (!f.trim().isEmpty() && !out.contains(f.trim())) out.add(f.trim());
+        return out;
+    }
+
+    private void savePendingCleanupFolders(List<String> folders) {
+        prefs(this).edit().putString("pendingFolderCleanup",
+                folders == null ? "" : String.join("\n", folders)).apply();
+    }
+
+    /** Tras borrar un álbum: eliminar también su carpeta vacía y
+     *  gemelos. Si Android no deja sin autorización, se pide
+     *  «Autorizar todo» una vez y se reintenta; si se cancela, queda
+     *  pendiente en Ajustes → LIMPIEZA. */
+    private void cleanupAlbumFolders(List<String> folders, boolean prompt) {
+        if (folders == null || folders.isEmpty()) return;
+        new Thread(() -> {
+            List<String> remaining = Ops.deleteEmptyAlbumFolders(this, folders);
+            runOnUiThread(() -> {
+                savePendingCleanupFolders(remaining);
+                if (remaining.isEmpty()) {
+                    Toast.makeText(this, "Carpeta(s) eliminada(s) por completo",
+                            Toast.LENGTH_LONG).show();
+                    if (mode == M_SETTINGS) showMode();
+                    return;
+                }
+                if (!prompt) {
+                    Toast.makeText(this, "La carpeta vacía sigue ahí: "
+                            + String.join(", ", remaining)
+                            + ". Puedes eliminarla en Ajustes → LIMPIEZA.",
+                            Toast.LENGTH_LONG).show();
+                    if (mode == M_SETTINGS) showMode();
+                    return;
+                }
+                new AlertDialog.Builder(this, R.style.DialogAnimTheme)
+                        .setTitle("Eliminar la carpeta vacía")
+                        .setMessage("Los elementos ya se eliminaron "
+                                + "permanentemente. Queda la carpeta vacía: "
+                                + String.join(", ", remaining) + ".\n\n"
+                                + "Android pide autorizar el almacenamiento "
+                                + "para quitarla. Toca «Autorizar todo» y "
+                                + "concede «Almacenamiento interno» una sola vez.")
+                        .setNegativeButton("Ahora no", (d, w) ->
+                                Toast.makeText(this, "Queda pendiente en "
+                                        + "Ajustes → LIMPIEZA",
+                                        Toast.LENGTH_LONG).show())
+                        .setPositiveButton("Autorizar todo", (d, w) ->
+                                launchFolderCleanupPicker())
+                        .show();
+            });
+        }).start();
+    }
+
+    private void launchFolderCleanupPicker() {
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try {
+                Uri tree = DocumentsContract.buildTreeDocumentUri(
+                        "com.android.externalstorage.documents", "primary:");
+                i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                        DocumentsContract.buildDocumentUriUsingTree(tree, "primary:"));
+            } catch (Exception ignored) {}
+            startActivityForResult(i, 44);
+        } catch (Exception e) {
+            Toast.makeText(this, "No se pudo abrir el selector de carpeta",
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     // ---------- Ajustes ----------
@@ -2614,6 +2828,25 @@ public class MainActivity extends Activity {
             setAlbumSort("nameZA");
             showMode();
         }));
+
+        col.addView(sectionHeader("LIMPIEZA"));
+        col.addView(radioRow("Limpiar archivos .trashed viejos", false,
+                this::cleanTrashedDialog));
+        List<String> pendingFolders = pendingCleanupFolders();
+        if (!pendingFolders.isEmpty()) {
+            col.addView(radioRow("Eliminar carpetas vacías pendientes ("
+                    + pendingFolders.size() + ")", false,
+                    () -> cleanupAlbumFolders(pendingFolders, true)));
+        }
+        TextView cleanNote = new OutlineTextView(this);
+        cleanNote.setText("Borrar ya es permanente (sin papelera). Los "
+                + "archivos .trashed- que aún veas en la PC son de "
+                + "borrados anteriores a la v33 o de otras apps; esta "
+                + "limpieza los busca y los elimina permanentemente "
+                + "con tu confirmación.");
+        cleanNote.setTextColor(0xFF666666);
+        cleanNote.setPadding(dp(18), dp(8), dp(18), dp(16));
+        col.addView(cleanNote);
 
         col.addView(sectionHeader("ÁLBUMES OCULTOS"));
         col.addView(radioRow("Mostrar álbumes ocultos (" + hiddenAlbums().size() + ")",
@@ -2759,8 +2992,17 @@ public class MainActivity extends Activity {
                 + "\"Exhibir archivos bloqueados\". Es un bloqueo dentro de esta app; "
                 + "otras apps aún pueden ver los archivos.\n\n"
                 + "• Al eliminar verás la transición de los mosaicos encogiéndose "
-                + "y lo borrado va a la papelera del sistema, donde se puede "
-                + "restaurar durante 30 días.\n\n"
+                + "y lo borrado se elimina PERMANENTEMENTE (sin papelera): "
+                + "no se puede recuperar y no quedan archivos .trashed- nuevos. "
+                + "Al borrar un álbum también se elimina su carpeta vacía y "
+                + "sus gemelos (Pictures/Movies/Download); si Android pide "
+                + "autorizar el almacenamiento para quitarla, la app lo pide "
+                + "una vez. Los .trashed- viejos (de antes o de otras apps) "
+                + "se limpian en Ajustes → LIMPIEZA → «Limpiar archivos "
+                + ".trashed viejos».\n\n"
+                + "• Nuevo álbum crea la carpeta física Pictures/<nombre> "
+                + "(fotos y videos juntos), para que se vea en tu gestor de "
+                + "archivos aunque quede vacía.\n\n"
                 + "• Mover copia primero al destino y después Android te pedirá "
                 + "confirmar la eliminación de los originales (no es mover a "
                 + "la papelera: la copia ya quedó en el álbum destino). Toca "
@@ -2789,7 +3031,7 @@ public class MainActivity extends Activity {
         content.addView(scroll, match());
     }
 
-    // ---------- Resultados (papelera, selector) ----------
+    // ---------- Resultados (eliminar, selector) ----------
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         // v14: NO load() aquí. Si el usuario autorizó el permiso, Ops
@@ -2805,10 +3047,48 @@ public class MainActivity extends Activity {
             selectedAlbums.clear();
             mediaAction = null;
             selectedItems.clear();
-            Toast.makeText(this, "Eliminado(s)", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Eliminado(s) permanentemente",
+                    Toast.LENGTH_SHORT).show();
+            List<String> folders = pendingDeleteFolders;
+            pendingDeleteFolders = null;
             load();
+            // v34: si era un álbum, quitar también su carpeta vacía.
+            if (folders != null && !folders.isEmpty())
+                cleanupAlbumFolders(folders, true);
         } else if (req == 42) {
+            pendingDeleteFolders = null;
             restoreTiles(); // canceló en el diálogo del sistema
+        } else if (req == 43 && res == RESULT_OK) {
+            Toast.makeText(this, "Archivos .trashed eliminados permanentemente",
+                    Toast.LENGTH_LONG).show();
+            load();
+            if (mode == M_SETTINGS) showMode();
+        } else if (req == 43) {
+            Toast.makeText(this, "Limpieza cancelada; los .trashed siguen ahí",
+                    Toast.LENGTH_LONG).show();
+        } else if (req == 44) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                try {
+                    int flags = data.getFlags()
+                            & (Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    getContentResolver().takePersistableUriPermission(
+                            data.getData(), flags);
+                } catch (Exception ignored) {}
+                cleanupAlbumFolders(pendingCleanupFolders(), false);
+            } else {
+                Toast.makeText(this, "La carpeta vacía sigue ahí; queda "
+                        + "pendiente en Ajustes → LIMPIEZA",
+                        Toast.LENGTH_LONG).show();
+            }
+        } else if (req == 11 && res != RESULT_OK && pendingNewAlbum != null) {
+            String album = pendingNewAlbum;
+            pendingNewAlbum = null;
+            Toast.makeText(this, "Carpeta Pictures/" + album + " creada "
+                    + "(vacía). Ábrela en tu gestor de archivos o mueve "
+                    + "fotos a ella desde la Galería.",
+                    Toast.LENGTH_LONG).show();
+            load();
         } else if (req == 11 && res == RESULT_OK && data != null && pendingNewAlbum != null) {
             List<Uri> uris = pickedUris(data);
             String album = pendingNewAlbum;
@@ -2863,9 +3143,12 @@ public class MainActivity extends Activity {
             ContentValues cv = new ContentValues();
             cv.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
             if (mime != null) cv.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+            // v34: fotos Y videos del álbum nuevo en Pictures/<álbum>
+            // (antes los videos iban a Movies/<álbum> y en el gestor
+            // no se veía un solo álbum completo).
+            Ops.ensureAlbumFolder(this, "Pictures/" + album);
             cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
-                    Ops.guardPath(video,
-                            (video ? "Movies/" : "Pictures/") + album));
+                    Ops.guardPath(video, "Pictures/" + album));
             cv.put(MediaStore.MediaColumns.IS_PENDING, 1);
             Uri collection = video ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                     : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
@@ -2881,6 +3164,12 @@ public class MainActivity extends Activity {
             ContentValues done = new ContentValues();
             done.put(MediaStore.MediaColumns.IS_PENDING, 0);
             getContentResolver().update(dest, done, null, null);
+            try {
+                android.media.MediaScannerConnection.scanFile(this,
+                        new String[]{"/storage/emulated/0/Pictures/"
+                                + album + "/" + name},
+                        new String[]{mime}, null);
+            } catch (Exception ignored) {}
             return true;
         } catch (Exception e) {
             return false;

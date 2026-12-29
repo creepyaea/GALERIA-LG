@@ -3,6 +3,48 @@
 Recreación desde cero, con código Java original, de la Galería LG de la era
 Android 5 (LG Leon), adaptada a **Android 16 (API 36)**, mínimo **Android 13
 (API 33)**. Paquete `com.creepyaea.lggallery`.
+La **v34** responde a la revisión pedida por Tadeo. (1) *Mini
+contorno amarillo brilloso* (`#FFF200`, ~0.025×) en nombre/conteo de
+álbum azul rey, en vez del rojo de v33. (2) *Auditoría de borrado*:
+no queda ninguna llamada a la papelera en el código; Borrar
+(cuadrícula, selección, álbumes, visor), originales al mover y SAF
+eliminan permanentemente. Los `.trashed-` que aún aparezcan son de
+antes de v33 o de otras apps: Ajustes → LIMPIEZA → «Limpiar archivos
+.trashed viejos» los busca (`QUERY_ARG_MATCH_TRASHED`/`MATCH_ONLY` en
+imágenes y videos), muestra cantidad/tamaño y los elimina
+permanentemente con confirmación en la app y de Android; si no hay,
+lo dice. (3) *Álbumes nuevos visibles en el gestor*: causa probable,
+el álbum solo existía como `RELATIVE_PATH` hasta que entraba un
+archivo (si se cancelaba el selector, nunca se creaba la carpeta) y
+los videos iban a `Movies/<álbum>` mientras las fotos a
+`Pictures/<álbum>`. Ahora Nuevo álbum crea la carpeta física
+`Pictures/<nombre>` desde ya (SAF con autorización guardada, mkdir
+directo o inserción temporal `IS_PENDING` que MediaProvider usa para
+crear el directorio y luego se elimina sin publicarse), quita
+`.nomedia` si lo hubiera, escanea la carpeta y guarda fotos y videos
+juntos en `Pictures/<nombre>`; mover/copiar también asegura la
+carpeta destino física. (4) *Borrar álbum borra la carpeta*: tras
+eliminar permanentemente los elementos se elimina la carpeta vacía
+y sus gemelos Pictures/Movies/Download (solo si está vacía o solo
+tiene restos `.trashed-`/`.pending-`/`.nomedia`; nunca una raíz
+primaria ni una carpeta con otros archivos). Sin autorización SAF
+se pide «Autorizar todo» una vez; si se cancela, queda pendiente en
+Ajustes → LIMPIEZA. Diálogos y Ayuda actualizados.
+La **v33** elimina la papelera y afina las letras de álbum, a pedido
+de Tadeo. (1) *Borrar siempre permanente*: lo borrado a la papelera
+del sistema quedaba como archivos `.trashed-` ocultos en el teléfono
+(y ni en el gestor de archivos se veían) pero visibles al conectar a
+la PC; ahora Borrar en cuadrícula, selección, álbumes (presión larga
+y selección de álbumes) y visor usa `createDeleteRequest`, igual que
+ya hacían los originales al mover y el borrado SAF. El diálogo de la
+app dice «¿Eliminar N elemento(s) permanentemente? No se podrán
+recuperar.» y Ayuda lo explica. Nada va a la papelera. Ojo: los
+`.trashed-` que ya existían de borrados anteriores NO los limpia la
+app; siguen en el teléfono hasta que se borren desde la PC o venzan
+los 30 días de la papelera del sistema. (2) *Mini contorno rojo*:
+el azul rey de v32 se veía oscuro, así que nombre y conteo de álbum
+llevan ahora un contorno rojo muy delgado (~0.03× el tamaño de
+letra, `OutlineTextView.setOutline`) sobre el relleno azul rey.
 La **v32** cambia solo las letras de los álbumes a pedido de Tadeo:
 nombre y conteo en cada mosaico de álbum van en **azul rey**
 (`#2E5BFF`) **sin contorno** (antes blanco con contorno blanco, se
@@ -421,8 +463,9 @@ Lista de regresión en `REGRESION.md`.
     recientes / más antiguos** (aplica a álbumes, videos y favoritos),
     mostrar álbumes ocultos, exhibir bloqueados, duración de videos y
     columnas de cuadrícula de álbumes y de fotos/videos (2–6). Sin
-    «administrar medios» ni «eliminar permanentemente»: mover/eliminar
-    se autoriza manualmente y Borrar va a la papelera del sistema.
+    «administrar medios» ni opción de borrado: mover/eliminar se
+    autoriza manualmente y Borrar elimina permanentemente (v33, sin
+    papelera).
   - *Ayuda*: explicación de gestos y menús.
 - **Cajón ☰**: TIPO DE VISUALIZACIÓN (Álbumes, Videos),
   MI ÁLBUM (Favoritos).

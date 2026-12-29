@@ -442,17 +442,19 @@ public class ViewerActivity extends Activity {
     }
 
     private void delete() {
-        // v25: Borrar siempre a la papelera del sistema, con la
+        // v33: Borrar elimina PERMANENTEMENTE (sin papelera, para que
+        // no queden archivos .trashed- visibles desde la PC), con la
         // confirmación manual de Android.
         new AlertDialog.Builder(this, R.style.DialogAnimTheme)
-                .setTitle("Eliminar")
-                .setMessage("¿Eliminar \"" + cur().name + "\"?")
+                .setTitle("Eliminar permanentemente")
+                .setMessage("¿Eliminar permanentemente \"" + cur().name
+                        + "\"? No se podrá recuperar.")
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Eliminar", (d, w) -> {
                     try {
-                        PendingIntent pi = MediaStore.createTrashRequest(
+                        PendingIntent pi = MediaStore.createDeleteRequest(
                                 getContentResolver(),
-                                java.util.Collections.singletonList(cur().uri), true);
+                                java.util.Collections.singletonList(cur().uri));
                         startIntentSenderForResult(pi.getIntentSender(), 42, null, 0, 0, 0);
                     } catch (Exception e) {
                         Toast.makeText(this, "No se pudo borrar: " + e.getMessage(),

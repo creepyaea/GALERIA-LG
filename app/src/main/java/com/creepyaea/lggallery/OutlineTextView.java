@@ -13,12 +13,18 @@ import android.widget.TextView;
  * contorno blanco muy delgado para leerse sobre fotos y barras.
  * v32: nombres/conteos de álbum en AZUL REY sin contorno
  * (setOutlineEnabled(false)); el resto sigue como v31.
+ * v33: el azul rey se veía oscuro, así que el álbum lleva un
+ * MINI contorno ROJO muy delgado (~0.03x, setOutline).
+ * v34: ese mini contorno pasa a AMARILLO BRILLOSO muy delgado.
  */
 public class OutlineTextView extends TextView {
     public static final int FILL_RED = 0xFFFF1A1A;
     public static final int ROYAL_BLUE = 0xFF2E5BFF; // azul rey vivo
+    public static final int BRIGHT_YELLOW = 0xFFFFF200; // amarillo brilloso (v34)
 
     private boolean outlineEnabled = true;
+    private int outlineColor = Color.WHITE;
+    private float outlineRatio = 0.06f;
 
     public OutlineTextView(Context c) {
         super(c);
@@ -28,6 +34,14 @@ public class OutlineTextView extends TextView {
 
     public void setOutlineEnabled(boolean enabled) {
         outlineEnabled = enabled;
+        invalidate();
+    }
+
+    /** Contorno de color y grosor propios (v34: mini amarillo brilloso). */
+    public void setOutline(int color, float ratio) {
+        outlineEnabled = true;
+        outlineColor = color;
+        outlineRatio = ratio;
         invalidate();
     }
 
@@ -52,11 +66,12 @@ public class OutlineTextView extends TextView {
         canvas.translate(getCompoundPaddingLeft() + getScrollX(),
                 top + getScrollY());
         if (outlineEnabled) {
-            // Contorno blanco muy delgado (~0.06x el tamaño de letra).
+            // Contorno muy delgado (blanco ~0.06x en general; v34 mini
+            // amarillo brilloso ~0.025x en álbumes azul rey).
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(Math.max(1f, p.getTextSize() * 0.06f));
+            p.setStrokeWidth(Math.max(1f, p.getTextSize() * outlineRatio));
             p.setStrokeJoin(Paint.Join.ROUND);
-            p.setColor(Color.WHITE);
+            p.setColor(outlineColor);
             layout.draw(canvas);
         }
         p.setStyle(Paint.Style.FILL);
