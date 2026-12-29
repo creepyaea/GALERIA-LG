@@ -1,3 +1,8 @@
+## v45 restaurada
+
+- Abrir en Android 16 y 13; retroceso, permisos, borrar/mover como v43.
+- No afirmar corregido antes de prueba en teléfono.
+
 # Regresión — Galería
 
 Lista de problemas reportados por Tadeo con la ruta exacta que los dispara.

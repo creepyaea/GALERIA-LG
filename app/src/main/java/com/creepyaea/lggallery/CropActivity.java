@@ -36,7 +36,7 @@ public class CropActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
-        Compat.registerBack(this, this::finishAnimated);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::finishAnimated);
         item = pendingItem;
         if (item == null || item.video) { finish(); return; }
         buildUi();

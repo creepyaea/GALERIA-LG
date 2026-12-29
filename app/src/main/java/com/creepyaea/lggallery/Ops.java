@@ -864,8 +864,7 @@ public final class Ops {
                 return;
             }
             try {
-                Compat.startDelete(a, uris, REQ_DELETE_AFTER_COPY,
-                        res -> onActivityResult(a, REQ_DELETE_AFTER_COPY, res));
+                a.startIntentSenderForResult(android.provider.MediaStore.createDeleteRequest(a.getContentResolver(), uris).getIntentSender(), REQ_DELETE_AFTER_COPY, null, 0, 0, 0);
             } catch (Throwable e) {
                 List<Media.Item> it2 = pendingItems; Done d = pendingDone;
                 pendingItems = null; pendingDone = null;
@@ -1086,8 +1085,7 @@ public final class Ops {
         pendingNewName = newName;
         pendingDone = done;
         try {
-            Compat.startWrite(a, java.util.Collections.singletonList(it.uri),
-                    REQ_WRITE_RENAME);
+            a.startIntentSenderForResult(android.provider.MediaStore.createWriteRequest(a.getContentResolver(), java.util.Collections.singletonList(it.uri)).getIntentSender(), REQ_WRITE_RENAME, null, 0, 0, 0);
         } catch (Exception e) {
             pendingItems = null; pendingDone = null; pendingNewName = null;
             askSafForFileRename(a, it, newName, done);
@@ -1364,7 +1362,6 @@ public final class Ops {
             return a.getContentResolver().update(it.uri, cv, null, null) > 0
                     ? null : "MediaStore no actualizó el nombre";
         } catch (Exception e) {
-            Compat.captureConsent(e); // Android 10
             return errText(e);
         }
     }
@@ -1556,7 +1553,7 @@ public final class Ops {
                     List<Uri> uris = new ArrayList<>();
                     for (Media.Item it : consentItems) uris.add(it.uri);
                     try {
-                        Compat.startWrite(a, uris, REQ_WRITE_ALBUM_RENAME);
+                        a.startIntentSenderForResult(android.provider.MediaStore.createWriteRequest(a.getContentResolver(), uris).getIntentSender(), REQ_WRITE_ALBUM_RENAME, null, 0, 0, 0);
                     } catch (Exception ex) {
                         pendingAlbumConsentItems = null;
                         done.done(okSoFar, failSoFar + consentItems.size(),
@@ -1625,7 +1622,6 @@ public final class Ops {
             return a.getContentResolver().update(it.uri, cv, null, null) > 0
                     ? null : "MediaStore no actualizó la carpeta de " + it.name;
         } catch (Exception e) {
-            Compat.captureConsent(e); // Android 10
             return errText(e);
         }
     }

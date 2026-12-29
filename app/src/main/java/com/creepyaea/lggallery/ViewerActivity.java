@@ -111,7 +111,7 @@ public class ViewerActivity extends Activity {
         index = Media.currentIndex;
         if (items == null || items.isEmpty()) { finish(); return; }
         // Predictive back: regresar a la cuadrícula, no salir de la app.
-        Compat.registerBack(this, this::finishAnimated);
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::finishAnimated);
         getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.BLACK)); // v42
         buildUi();
         show(index);
@@ -817,9 +817,7 @@ public class ViewerActivity extends Activity {
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Eliminar", (d, w) -> {
                     try {
-                        Compat.startDelete(this,
-                                java.util.Collections.singletonList(cur().uri), 42,
-                                res -> onActivityResult(42, res, null));
+                        startIntentSenderForResult(android.provider.MediaStore.createDeleteRequest(getContentResolver(), java.util.Collections.singletonList(cur().uri)).getIntentSender(), 42, null, 0, 0, 0);
                     } catch (Exception e) {
                         Toast.makeText(this, "No se pudo borrar: " + e.getMessage(),
                                 Toast.LENGTH_LONG).show();
@@ -829,7 +827,6 @@ public class ViewerActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (Compat.onActivityResult(this, req, res)) return; // Android 10
         if (EditOps.onActivityResult(this, req, res, data)) return;
         if (req == 88) { // v24: regreso del editor de recorte
             String msg = data != null ? data.getStringExtra("message") : null;

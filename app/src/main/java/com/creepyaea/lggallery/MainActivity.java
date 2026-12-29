@@ -102,7 +102,7 @@ public class MainActivity extends Activity {
     private TextView title;
     private View bottomBar;
     private PopupWindow popup;
-    private Object backCallback; // Compat: solo API 33+
+    private android.window.OnBackInvokedCallback backCallback;
     private int pendingAnim = 0; // 1 = avanzar (PowerPoint push), -1 = retroceder
     private int bottomInset = 0;
     private TextView fastThumb, fastBubble;
@@ -205,8 +205,8 @@ public class MainActivity extends Activity {
             prefs(this).edit().remove("deletePermanent").apply();
         // Predictive back (Android 13+): sin registrar este callback, el sistema
         // cierra la actividad sin llamar a onBackPressed (ese era el error de la v2).
-        backCallback = Compat.registerBack(this,
-                () -> { if (!handleBack()) finish(); });
+        backCallback = () -> { if (!handleBack()) finish(); };
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         buildUi();
         if (hasPermission()) load();
         else requestFullMediaAccess();
@@ -311,39 +311,39 @@ public class MainActivity extends Activity {
     }
 
     private boolean hasPermission() {
-        if (!Compat.atLeast(33)) // Android 10-12
+        if (!true) // Android 10-12
             return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
                     == PackageManager.PERMISSION_GRANTED;
         return checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-                || (Compat.atLeast(34) && checkSelfPermission(
+                || (android.os.Build.VERSION.SDK_INT >= 34 && checkSelfPermission(
                         Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                         == PackageManager.PERMISSION_GRANTED);
     }
 
     /** Acceso COMPLETO a fotos y videos (no el parcial de Android 14+). */
     private boolean hasFullMediaAccess() {
-        if (!Compat.atLeast(33)) return hasPermission();
+        if (!true) return hasPermission();
         return checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
                 && checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
     }
 
     /** Acceso parcial: el usuario eligió solo algunas fotos/videos. */
     private boolean hasPartialMediaAccess() {
-        return Compat.atLeast(34) && !hasFullMediaAccess()
+        return android.os.Build.VERSION.SDK_INT >= 34 && !hasFullMediaAccess()
                 && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                         == PackageManager.PERMISSION_GRANTED;
     }
 
     private void requestFullMediaAccess() {
-        if (!Compat.atLeast(33)) { // Android 10-12
-            requestPermissions(Compat.atLeast(30)
+        if (!true) { // Android 10-12
+            requestPermissions(true
                     ? new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}
                     : new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
                             Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
             return;
         }
-        requestPermissions(Compat.atLeast(34)
+        requestPermissions(android.os.Build.VERSION.SDK_INT >= 34
                 ? new String[]{Manifest.permission.READ_MEDIA_IMAGES,
                         Manifest.permission.READ_MEDIA_VIDEO,
                         Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}
@@ -2770,8 +2770,7 @@ public class MainActivity extends Activity {
         List<Uri> uris = new ArrayList<>();
         for (Media.Item it : items) uris.add(it.uri);
         try {
-            Compat.startDelete(this, uris, 42,
-                    res -> onActivityResult(42, res, null));
+            this.startIntentSenderForResult(android.provider.MediaStore.createDeleteRequest(this.getContentResolver(), uris).getIntentSender(), 42, null, 0, 0, 0);
         } catch (Exception e) {
             restoreTiles();
             Toast.makeText(this, "No se pudo eliminar: " + e.getMessage(),
@@ -2827,7 +2826,7 @@ public class MainActivity extends Activity {
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI};
             // La papelera del sistema (IS_TRASHED) existe desde Android 11;
             // en Android 10 no hay .trashed que limpiar.
-            if (!Compat.atLeast(30)) collections = new Uri[0];
+            if (!true) collections = new Uri[0];
             for (Uri collection : collections) {
                 try {
                     Bundle args = new Bundle();
@@ -2876,8 +2875,7 @@ public class MainActivity extends Activity {
                         .setNegativeButton("Cancelar", null)
                         .setPositiveButton("Eliminar", (d, w) -> {
                             try {
-                                Compat.startDelete(this, uris, 43,
-                                        res -> onActivityResult(43, res, null));
+                                this.startIntentSenderForResult(android.provider.MediaStore.createDeleteRequest(this.getContentResolver(), uris).getIntentSender(), 43, null, 0, 0, 0);
                             } catch (Exception e) {
                                 Toast.makeText(this, "No se pudo limpiar: "
                                         + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -3226,7 +3224,6 @@ public class MainActivity extends Activity {
     // ---------- Resultados (eliminar, selector) ----------
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (Compat.onActivityResult(this, req, res)) return; // Android 10
         // v14: NO load() aquí. Si el usuario autorizó el permiso, Ops
         // reintenta mover/renombrar en segundo plano con el círculo
         // girando y avisa por su callback Done (que ya hace load() al

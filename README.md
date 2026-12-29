@@ -1,3 +1,7 @@
+## v45 restaurada (2026-12-29)
+
+La v44 Android 10+ se cerraba al abrir en Android 16; v45 restaura el código v43 (minSdk 33, Android 13-16) sin la capa Compat. Pendiente prueba de Tadeo.
+
 # Galería (recreación estilo LG para Android 10–16)
 
 Recreación desde cero, con código Java original, de la Galería LG de la era
