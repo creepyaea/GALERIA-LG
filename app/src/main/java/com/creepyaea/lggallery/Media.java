@@ -5,6 +5,7 @@ import android.content.ContentUris;
 import android.content.Context;
 import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.media.ExifInterface;
@@ -208,12 +209,12 @@ public final class Media {
     // v12: caché mayor (128 MB) y miniaturas de cuadrícula a 360px: con
     // 64 MB y bitmaps de 420px, al bajar la lista de álbumes las portadas
     // de arriba se expulsaban y al volver tardaban en reaparecer.
-    private static final LruCache<String, Bitmap> CACHE = new LruCache<String, Bitmap>(128 * 1024) {
+    private static final LruCache<String, Bitmap> CACHE = new LruCache<String, Bitmap>(192 * 1024) {
         @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount() / 1024; }
     };
     // v12: portadas de álbum fijadas en su propia caché: nunca compiten
     // con las miniaturas de fotos ni se expulsan al hacer scroll.
-    private static final LruCache<String, Bitmap> COVER_CACHE = new LruCache<String, Bitmap>(32 * 1024) {
+    private static final LruCache<String, Bitmap> COVER_CACHE = new LruCache<String, Bitmap>(64 * 1024) {
         @Override protected int sizeOf(String k, Bitmap b) { return b.getByteCount() / 1024; }
     };
     private static final Set<String> IN_FLIGHT = ConcurrentHashMap.newKeySet();
@@ -223,9 +224,16 @@ public final class Media {
     private static final Map<String, List<WeakReference<ImageView>>> WAITERS =
             new ConcurrentHashMap<>();
 
-    // Una sola clave por elemento (sin tamaño): la portada del álbum y la
-    // primera foto dentro del álbum comparten miniatura en caché.
-    private static String keyOf(Uri uri) { return uri.toString(); }
+    // v38: clave POR TAMAÑO. Antes una sola clave sin tamaño y pedidos
+    // fijos de 360px: en celdas grandes (2 columnas) esa miniatura se
+    // ampliaba y se veia borrosa afuera. Ahora se pide el doble del
+    // tamano exacto de la celda y cada tamano cachea por separado; al
+    // pellizcar y cambiar columnas, el rebind recarga al nuevo tamano.
+    // v40: Tadeo prefiere rapidez: miniaturas fijas de 360px como antes
+    // de v38 (aunque se vean borrosas afuera); solo el visor de video
+    // pide mas (900). Una sola clave = cache caliente al hacer scroll.
+    private static int normPx(int px) { return px >= 900 ? 900 : 360; }
+    private static String keyOf(Uri uri, int px) { return uri + "|" + normPx(px); }
 
     /** Precarga en segundo plano (prioridad baja) las miniaturas de los
      *  primeros {@code limit} elementos: al abrir el álbum ya están. */
@@ -235,8 +243,12 @@ public final class Media {
 
     /** Precarga solo la portada de un álbum en la caché fijada (v12). */
     public static void preloadCover(Context ctx, Item cover) {
+        preloadCover(ctx, cover, 720);
+    }
+    public static void preloadCover(Context ctx, Item cover, int px) {
         if (ctx == null || cover == null) return;
-        String key = keyOf(cover.uri);
+        final int want = normPx(px);
+        String key = keyOf(cover.uri, want);
         if (COVER_CACHE.get(key) != null || CACHE.get(key) != null) {
             Bitmap hit = CACHE.get(key);
             if (hit != null) COVER_CACHE.put(key, hit);
@@ -246,7 +258,7 @@ public final class Media {
         Context app = ctx.getApplicationContext();
         POOL.execute(new Task(2, () -> {
             try {
-                Bitmap bmp = loadThumb(app, cover.uri, 360);
+                Bitmap bmp = loadThumb(app, cover.uri, want, cover.video);
                 if (bmp != null) { COVER_CACHE.put(key, bmp); CACHE.put(key, bmp); }
             } finally { IN_FLIGHT.remove(key); notifyWaiters(key); }
         }));
@@ -261,13 +273,15 @@ public final class Media {
         Context app = ctx.getApplicationContext();
         int n = Math.min(limit, items.size());
         for (int i = 0; i < n; i++) {
-            Uri uri = items.get(i).uri;
-            String key = keyOf(uri);
+            final Uri uri = items.get(i).uri;
+            final boolean vid = items.get(i).video;
+            final int want = normPx(px);
+            String key = keyOf(uri, want);
             if (CACHE.get(key) != null || !IN_FLIGHT.add(key)) continue;
             POOL.execute(new Task(priority, () -> {
                 try {
                     if (CACHE.get(key) == null) {
-                        Bitmap bmp = loadThumb(app, uri, Math.min(Math.max(px, 256), 360));
+                        Bitmap bmp = loadThumb(app, uri, want, vid);
                         if (bmp != null) CACHE.put(key, bmp);
                     }
                 } finally { IN_FLIGHT.remove(key); notifyWaiters(key); }
@@ -277,7 +291,10 @@ public final class Media {
 
     /** Portada de álbum: caché fijada primero, síncrona si está (v12). */
     public static void thumbCover(ImageView iv, Uri uri, boolean video) {
-        String key = keyOf(uri);
+        thumbCover(iv, uri, video, 720);
+    }
+    public static void thumbCover(ImageView iv, Uri uri, boolean video, int px) {
+        String key = keyOf(uri, px);
         Bitmap hit = COVER_CACHE.get(key);
         if (hit == null) hit = CACHE.get(key);
         if (hit != null) {
@@ -286,7 +303,7 @@ public final class Media {
             COVER_CACHE.put(key, hit);
             return;
         }
-        thumbAttempt(iv, uri, 360, video, 0, true);
+        thumbAttempt(iv, uri, px, video, 0, true);
     }
 
     private static void notifyWaiters(String key) {
@@ -301,8 +318,14 @@ public final class Media {
                 ImageView iv = ref.get();
                 if (iv != null && key.equals(iv.getTag())) {
                     iv.post(() -> {
-                        if (key.equals(iv.getTag()) && CACHE.get(key) == null)
-                            thumbAttempt(iv, Uri.parse(key), 360, false, 1, true);
+                        if (key.equals(iv.getTag()) && CACHE.get(key) == null) {
+                            int cut = key.lastIndexOf('|');
+                            Uri u = Uri.parse(cut > 0 ? key.substring(0, cut) : key);
+                            int px = 720;
+                            try { px = Integer.parseInt(key.substring(cut + 1)); }
+                            catch (Exception ignored) {}
+                            thumbAttempt(iv, u, px, false, 1, true);
+                        }
                     });
                     break;
                 }
@@ -351,7 +374,8 @@ public final class Media {
 
     private static void thumbAttempt(ImageView iv, Uri uri, int px,
                                      boolean video, int attempt, boolean cover) {
-        String key = keyOf(uri);
+        final int wantPx = normPx(px);
+        String key = keyOf(uri, wantPx);
         boolean sameKey = key.equals(iv.getTag());
         iv.setTag(key);
         Bitmap hit = cover ? COVER_CACHE.get(key) : null;
@@ -367,7 +391,7 @@ public final class Media {
             // muestra el marcador de ESTA uri, se deja y se sigue cargando
             // (antes un retorno temprano dejaba el marcador para siempre
             // tras bajar/subir la lista: portadas desaparecidas, v12).
-            iv.setBackgroundColor(0xFFFFFFFF);
+            iv.setBackgroundColor(Color.TRANSPARENT); // v42: nunca blanco (visor negro)
             iv.setImageBitmap(video ? PLACEHOLDER_VID : PLACEHOLDER_IMG);
         }
         // Deduplicar: si ya hay una carga en curso para esta uri, esta
@@ -377,10 +401,10 @@ public final class Media {
                 .add(new WeakReference<>(iv));
         if (!IN_FLIGHT.add(key)) return;
         Context app = iv.getContext().getApplicationContext();
-        int want = px > 420 ? px : 360;
+        final int want = wantPx;
         POOL.execute(new Task(0, () -> {
             Bitmap bmp = CACHE.get(key);
-            if (bmp == null) bmp = loadThumb(app, uri, want);
+            if (bmp == null) bmp = loadThumb(app, uri, want, video);
             if (bmp != null) {
                 CACHE.put(key, bmp);
                 if (cover) COVER_CACHE.put(key, bmp);
@@ -394,7 +418,7 @@ public final class Media {
                     // Solo si la vista sigue mostrando ESTA uri: si se
                     // recicló para otra foto, no robársela (v12).
                     if (key.equals(iv.getTag()) && CACHE.get(key) == null)
-                        thumbAttempt(iv, uri, px, video, attempt + 1, cover);
+                        thumbAttempt(iv, uri, wantPx, video, attempt + 1, cover);
                 }, 600L * (attempt + 1));
             } else {
                 WAITERS.remove(key); // queda el marcador con glifo
@@ -402,60 +426,74 @@ public final class Media {
         }));
     }
 
-    /** loadThumbnail con respaldos: tamaños menores, decodificar el flujo
-     *  con muestreo + orientación EXIF, y fotograma de video. */
-    private static Bitmap loadThumb(Context app, Uri uri, int px) {
+    /** v40: miniatura rapida de MediaStore (loadThumbnail, 360px)
+     *  como antes de v38; el respaldo decodifica muestreado. */
+    private static Bitmap loadThumb(Context app, Uri uri, int px, boolean video) {
         ContentResolver cr = app.getContentResolver();
-        for (int size : new int[]{px, 256, 128}) {
+        // v40: miniatura rapida de MediaStore como antes de v38. La
+        // decodificacion del original a doble de celda (v38) se veia
+        // nitida pero tardaba en cargar; Tadeo prefiere que cargue
+        // rapido aunque afuera se vea borrosa. Dentro del visor la
+        // foto sigue a calidad original (ViewerActivity, sin cambio).
+        try {
+            Bitmap fast = cr.loadThumbnail(uri,
+                    new android.util.Size(px, px), null);
+            if (fast != null) { fast.setDensity(Bitmap.DENSITY_NONE); return fast; }
+        } catch (Exception ignored) {}
+        if (!video) {
             try {
-                Bitmap b = cr.loadThumbnail(uri, new Size(size, size),
-                        new CancellationSignal());
-                if (b != null) return b;
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                try (java.io.InputStream in = cr.openInputStream(uri)) {
+                    if (in != null) BitmapFactory.decodeStream(in, null, bounds);
+                }
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    int sample = 1;
+                    while (Math.min(bounds.outWidth, bounds.outHeight) / (sample * 2) >= px)
+                        sample *= 2;
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inSampleSize = sample;
+                    opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                    opts.inScaled = false;
+                    opts.inDensity = 0;
+                    opts.inTargetDensity = 0;
+                    Bitmap bmp;
+                    try (java.io.InputStream in = cr.openInputStream(uri)) {
+                        bmp = in == null ? null
+                                : BitmapFactory.decodeStream(in, null, opts);
+                    }
+                    if (bmp != null) {
+                        bmp = applyExif(app, uri, bmp);
+                        return scaleToShortSide(bmp, px);
+                    }
+                }
             } catch (Exception ignored) {}
         }
-        // Respaldo foto: decodificar con inSampleSize (PNG/JPG que
-        // loadThumbnail rechaza, p. ej. iconos guardados como imagen).
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            try (java.io.InputStream in = cr.openInputStream(uri)) {
-                if (in != null) BitmapFactory.decodeStream(in, null, bounds);
-            }
-            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
-                int sample = 1;
-                while (bounds.outWidth / (sample * 2) >= px
-                        && bounds.outHeight / (sample * 2) >= px) sample *= 2;
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inSampleSize = sample;
-                Bitmap bmp;
-                try (java.io.InputStream in = cr.openInputStream(uri)) {
-                    bmp = in == null ? null
-                            : BitmapFactory.decodeStream(in, null, opts);
-                }
-                if (bmp != null) return applyExif(app, uri, bmp);
-            }
-        } catch (Exception ignored) {}
-        // Respaldo video: fotograma con MediaMetadataRetriever.
+        // Video (o foto que no decodifica): fotograma completo escalado.
         MediaMetadataRetriever mmr = new MediaMetadataRetriever();
         try {
             mmr.setDataSource(app, uri);
             Bitmap frame = mmr.getFrameAtTime(0,
                     MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
-            if (frame != null) {
-                int w = frame.getWidth(), h = frame.getHeight();
-                if (Math.max(w, h) > px) {
-                    float sc = (float) px / Math.max(w, h);
-                    frame = Bitmap.createScaledBitmap(frame,
-                            Math.max(1, Math.round(w * sc)),
-                            Math.max(1, Math.round(h * sc)), true);
-                }
-                return frame;
-            }
+            if (frame != null) return scaleToShortSide(frame, px);
         } catch (Exception ignored) {
         } finally {
             try { mmr.release(); } catch (Exception ignored) {}
         }
         return null;
+    }
+
+    private static Bitmap scaleToShortSide(Bitmap bmp, int px) {
+        int w = bmp.getWidth(), h = bmp.getHeight();
+        int shortSide = Math.min(w, h);
+        if (shortSide > px) {
+            float sc = (float) px / shortSide;
+            bmp = Bitmap.createScaledBitmap(bmp,
+                    Math.max(1, Math.round(w * sc)),
+                    Math.max(1, Math.round(h * sc)), true);
+        }
+        bmp.setDensity(Bitmap.DENSITY_NONE);
+        return bmp;
     }
 
     private static Bitmap applyExif(Context app, Uri uri, Bitmap bmp) {
@@ -478,8 +516,10 @@ public final class Media {
 
     public static String fmtSize(long bytes) {
         if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return String.format("%.0f KB", bytes / 1024.0);
-        return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
+        if (bytes < 1024L * 1024) return String.format("%.0f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024)
+            return String.format("%.1f MB", bytes / (1024.0 * 1024.0));
+        return String.format("%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
     public static String fmtDuration(long ms) {

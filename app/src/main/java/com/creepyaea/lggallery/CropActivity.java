@@ -36,6 +36,7 @@ public class CropActivity extends Activity {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        Compat.registerBack(this, this::finishAnimated);
         item = pendingItem;
         if (item == null || item.video) { finish(); return; }
         buildUi();

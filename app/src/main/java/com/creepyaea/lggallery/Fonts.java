@@ -52,6 +52,8 @@ public final class Fonts {
     /** Recorre un árbol: fuente Olde English, texto NEGRO (v31). */
     public static void apply(View root) { apply(root, android.graphics.Color.BLACK); }
 
+    public static void applyColor(View root, int color) { apply(root, color); }
+
     /** Recuadros blancos (menús/diálogos): texto ROJO (v31). */
     public static void applyRed(View root) { apply(root, OutlineTextView.FILL_RED); }
 

@@ -178,6 +178,7 @@ public final class Ops {
         if (bytes < 1024) return bytes + " B";
         if (bytes < 1024 * 1024) return Math.round(bytes / 1024.0) + " KB";
         double mb = bytes / (1024.0 * 1024.0);
+        if (mb >= 1024) return String.format(Locale.US, "%.2f GB", mb / 1024.0);
         if (mb >= 10) return Math.round(mb) + " MB";
         return String.format(Locale.US, "%.1f MB", mb);
     }
@@ -863,10 +864,8 @@ public final class Ops {
                 return;
             }
             try {
-                PendingIntent pi = MediaStore.createDeleteRequest(
-                        a.getContentResolver(), uris);
-                a.startIntentSenderForResult(pi.getIntentSender(),
-                        REQ_DELETE_AFTER_COPY, null, 0, 0, 0);
+                Compat.startDelete(a, uris, REQ_DELETE_AFTER_COPY,
+                        res -> onActivityResult(a, REQ_DELETE_AFTER_COPY, res));
             } catch (Throwable e) {
                 List<Media.Item> it2 = pendingItems; Done d = pendingDone;
                 pendingItems = null; pendingDone = null;
@@ -1087,11 +1086,8 @@ public final class Ops {
         pendingNewName = newName;
         pendingDone = done;
         try {
-            PendingIntent pi = MediaStore.createWriteRequest(
-                    a.getContentResolver(),
-                    java.util.Collections.singletonList(it.uri));
-            a.startIntentSenderForResult(pi.getIntentSender(),
-                    REQ_WRITE_RENAME, null, 0, 0, 0);
+            Compat.startWrite(a, java.util.Collections.singletonList(it.uri),
+                    REQ_WRITE_RENAME);
         } catch (Exception e) {
             pendingItems = null; pendingDone = null; pendingNewName = null;
             askSafForFileRename(a, it, newName, done);
@@ -1368,6 +1364,7 @@ public final class Ops {
             return a.getContentResolver().update(it.uri, cv, null, null) > 0
                     ? null : "MediaStore no actualizó el nombre";
         } catch (Exception e) {
+            Compat.captureConsent(e); // Android 10
             return errText(e);
         }
     }
@@ -1559,10 +1556,7 @@ public final class Ops {
                     List<Uri> uris = new ArrayList<>();
                     for (Media.Item it : consentItems) uris.add(it.uri);
                     try {
-                        PendingIntent pi = MediaStore.createWriteRequest(
-                                a.getContentResolver(), uris);
-                        a.startIntentSenderForResult(pi.getIntentSender(),
-                                REQ_WRITE_ALBUM_RENAME, null, 0, 0, 0);
+                        Compat.startWrite(a, uris, REQ_WRITE_ALBUM_RENAME);
                     } catch (Exception ex) {
                         pendingAlbumConsentItems = null;
                         done.done(okSoFar, failSoFar + consentItems.size(),
@@ -1631,6 +1625,7 @@ public final class Ops {
             return a.getContentResolver().update(it.uri, cv, null, null) > 0
                     ? null : "MediaStore no actualizó la carpeta de " + it.name;
         } catch (Exception e) {
+            Compat.captureConsent(e); // Android 10
             return errText(e);
         }
     }

@@ -15,8 +15,6 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.window.OnBackInvokedCallback;
-import android.window.OnBackInvokedDispatcher;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
@@ -47,14 +45,51 @@ public class ViewerActivity extends Activity {
     private List<Media.Item> items;
     private int index;
     private ZoomImageView image;
-    private FrameLayout page;      // hoja que gira/desliza al cambiar (v8)
-    private View pageShadow;
+    private FrameLayout page;      // contenedor del paginador (v41)
     private boolean pageAnimating;
+    // v41: paginador real como el video de Tadeo: la foto actual y la
+    // vecina se ven lado a lado y se deslizan juntas siguiendo el dedo.
+    // Tres paginas recicladas (anterior/actual/siguiente); al confirmar
+    // el cambio se rota el arreglo y solo se rebinda la pagina lejana.
+    private final ZoomImageView[] pages = new ZoomImageView[3];
+    private final int[] pageIndex = {-1, -1, -1};
+    private float pagerOffset;        // desplazamiento px de la pagina actual
+    private float dragStartOffset;
+    private android.animation.ValueAnimator settleAnim;
+    private boolean settling;
+    private boolean dragBlockedByRotation;
+    private int pendingFullAt = -1;
+    private int pendingFullGen;
+    private Media.Item pendingFullItem;
+    // v36: caches separados. bmpCache = SOLO resolucion original;
+    // previewCache = vista previa 1600px de vecinos/actual. En v35 la
+    // precarga guardaba la vista previa en el mismo mapa y podia
+    // sobrescribir la foto completa ya cargada, dejandola borrosa para
+    // siempre (fullLoaded ya la marcaba como cargada y no se recargaba).
     private final java.util.Map<Integer, Bitmap> bmpCache = new java.util.HashMap<>();
+    private final java.util.Map<Integer, Bitmap> previewCache = new java.util.HashMap<>();
+    private final java.util.Set<Integer> fullLoaded = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    // v37 (repeticion borroso): antes cada show() lanzaba un hilo que
+    // decodificaba PRIMERO la vista previa 1600px y despues la completa,
+    // mas 4 hilos de vecinos; al pasar paginas rapido decenas de
+    // decodificaciones completas competian, la actual llegaba tarde o
+    // moria por memoria y el respaldo de 4096px se marcaba fullLoaded
+    // (borrosa para siempre). Ahora: un solo hilo para la completa
+    // (prioridad a la foto actual, las viejas se saltan por generacion),
+    // vistas previas en paralelo en su propio pool y vecinos solo tras
+    // asentarse la pagina.
+    private final java.util.concurrent.ExecutorService fullExec =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.ExecutorService previewExec =
+            java.util.concurrent.Executors.newFixedThreadPool(2);
+    private final java.util.concurrent.atomic.AtomicInteger showGen =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private volatile boolean lastDecodeCapped;
+    private int queuedTarget = -1; // v37: destino acumulado al pasar rapido
     private Button playBtn;
     private TextView favStar;
     private PopupWindow popup;
-    private TextView caption;
+    private OutlineTextView caption;
     private LinearLayout topBar, bottomBar;
     // v24: girar izquierda/derecha + recortar + guardar rotación.
     private ImageButton cropBtn;
@@ -76,16 +111,22 @@ public class ViewerActivity extends Activity {
         index = Media.currentIndex;
         if (items == null || items.isEmpty()) { finish(); return; }
         // Predictive back: regresar a la cuadrícula, no salir de la app.
-        OnBackInvokedCallback cb = this::finishAnimated;
-        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb);
+        Compat.registerBack(this, this::finishAnimated);
+        getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.BLACK)); // v42
         buildUi();
         show(index);
         if (Media.pendingSlideshow) { Media.pendingSlideshow = false; toggleSlideshow(); }
     }
 
+    @Override protected void onResume() {
+        super.onResume();
+        MainActivity.resetVideoFlip(this); // v40: volver del reproductor sin desplazamiento
+    }
+
     @Override protected void onDestroy() {
         handler.removeCallbacks(slideNext);
+        fullExec.shutdownNow();
+        previewExec.shutdownNow();
         super.onDestroy();
     }
 
@@ -96,6 +137,10 @@ public class ViewerActivity extends Activity {
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setPadding(dp(10), dp(10), dp(10), dp(10));
         return b;
+    }
+
+    private ImageButton tint(ImageButton b, int color) {
+        b.setColorFilter(color); return b;
     }
 
     private Button barBtn(String text) {
@@ -112,65 +157,79 @@ public class ViewerActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        // Hoja (v8): contenedor que sigue al dedo con giro 3D al deslizar.
+        // v41: paginador horizontal de 3 paginas recicladas. Todas
+        // escuchan gestos: al pasar paginas muy rapido el dedo puede
+        // agarrar la pagina vecina a mitad de la animacion de asentado
+        // y debe poder seguir deslizando sin trabarse ni regresarse.
         page = new FrameLayout(this);
-        page.setCameraDistance(9000f * getResources().getDisplayMetrics().density);
-        image = new ZoomImageView(this);
-        image.setListener(new ZoomImageView.Listener() {
+        page.setBackgroundColor(Color.BLACK);
+        ZoomImageView.Listener pagerListener = new ZoomImageView.Listener() {
             public void onSwipe(int dir) { stopSlideshow(); animateTo(dir); }
             public void onTap() { toggleBars(); }
-            public void onDrag(float dx) { stopSlideshow(); dragPage(dx); }
+            public void onDragStart() { stopSlideshow(); startDragPage(); }
+            public void onDrag(float dx) { dragPage(dx); }
             public void onDragEnd(float dx, float vx) { endDragPage(dx, vx); }
-        });
-        page.addView(image, match());
-        pageShadow = new View(this);
-        pageShadow.setBackgroundColor(Color.BLACK);
-        pageShadow.setAlpha(0f);
-        page.addView(pageShadow, match());
+            public void onDragCancel() { cancelDragPage(); }
+            public void onZoomSettled(float sc) { loadTile(sc); }
+        };
+        for (int i = 0; i < 3; i++) {
+            pages[i] = new ZoomImageView(this);
+            pages[i].setListener(pagerListener);
+            page.addView(pages[i], match());
+        }
+        image = pages[1];
+        page.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> layoutPages());
         root.addView(page, match());
 
         playBtn = new Button(this);
         playBtn.setText("▶");
         playBtn.setTextSize(39);
         playBtn.setTextColor(Color.WHITE);
-        playBtn.setBackgroundColor(0x66000000);
+        playBtn.setBackgroundColor(0xB3FF7A00); // v37 naranja 70% alpha
         playBtn.setVisibility(View.GONE);
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(dp(84), dp(84));
         plp.gravity = Gravity.CENTER;
         playBtn.setOnClickListener(v -> {
             stopSlideshow();
-            MainActivity.openVideo(this, cur()); // Android pregunta qué reproductor usar
+            MainActivity.openVideo(this, items, index); // v42 lista del album // Android pregunta qué reproductor usar
         });
-        page.addView(playBtn, plp);
+        root.addView(playBtn, plp); // v41: sobre el paginador, sigue el offset
 
         // Barra superior negra: ← ... cámara compartir papelera ⋮ (sin lápiz, v7)
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.BLACK);
+        topBar.setBackgroundColor(0xB3FF7A00); // v37 naranja 70% alpha
         topBar.setPadding(dp(4), dp(6), dp(4), dp(6));
-        ImageButton back = iconBtn(R.drawable.ic_back, "Regresar");
+        ImageButton back = tint(iconBtn(R.drawable.ic_back, "Regresar"), 0xFF2E5BFF); // v41 azul rey
         back.setOnClickListener(v -> finishAnimated());
         topBar.addView(back);
         caption = new OutlineTextView(this);
+        caption.setOutlineEnabled(false); // v40: sin contorno blanco solo aqui
         caption.setTextColor(0xFFAAAAAA);
-        caption.setTextSize(22);
-        caption.setSingleLine(true);
-        caption.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        // v40: dos lineas "1 / 141" y debajo el titulo completo;
+        // el tamano se ajusta solo para que quepa en el espacio.
+        caption.setTextSize(24);
+        caption.setSingleLine(false);
+        caption.setMaxLines(2);
+        caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        caption.setLineSpacing(0f, 0.95f);
+        caption.setAutoSizeTextTypeUniformWithConfiguration(
+                14, 24, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         topBar.addView(caption, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        ImageButton cam = iconBtn(R.drawable.ic_camera, "Cámara");
+        ImageButton cam = tint(iconBtn(R.drawable.ic_camera, "Cámara"), 0xFFFFEB00);
         cam.setOnClickListener(v -> {
             try { startActivity(new Intent(MediaStore.ACTION_IMAGE_CAPTURE)); }
             catch (Exception e) { Toast.makeText(this, "No hay cámara disponible", Toast.LENGTH_SHORT).show(); }
         });
         topBar.addView(cam);
-        ImageButton share = iconBtn(R.drawable.ic_share, "Compartir");
+        ImageButton share = tint(iconBtn(R.drawable.ic_share, "Compartir"), 0xFF006400); // v42 verde oscuro
         share.setOnClickListener(v -> share());
         topBar.addView(share);
-        ImageButton trash = iconBtn(R.drawable.ic_trash, "Borrar");
+        ImageButton trash = tint(iconBtn(R.drawable.ic_trash, "Borrar"), 0xFFFF0000); // v41 rojo
         trash.setOnClickListener(v -> delete());
         topBar.addView(trash);
-        ImageButton more = iconBtn(R.drawable.ic_more, "Más opciones");
+        ImageButton more = tint(iconBtn(R.drawable.ic_more, "Más opciones"), 0xFF1565FF); // v42 azul
         more.setOnClickListener(this::showOverflow);
         topBar.addView(more);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
@@ -188,7 +247,7 @@ public class ViewerActivity extends Activity {
         FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         flp.gravity = Gravity.TOP | Gravity.START;
-        flp.topMargin = dp(58);
+        flp.topMargin = dp(96); // v40: debajo de la barra de dos lineas, sin tapar la flecha
         root.addView(favStar, flp);
 
         // v24: barra inferior negra: girar izquierda · recortar ·
@@ -196,21 +255,21 @@ public class ViewerActivity extends Activity {
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
-        bottomBar.setBackgroundColor(0xCC000000);
+        bottomBar.setBackgroundColor(0xB3FF7A00); // v37 naranja 70% alpha
         bottomBar.setPadding(dp(8), dp(4), dp(8), dp(4));
-        ImageButton rotL = iconBtn(R.drawable.ic_rotate_left, "Girar a la izquierda");
+        ImageButton rotL = tint(iconBtn(R.drawable.ic_rotate_left, "Girar a la izquierda"), 0xFF9B30FF); // v42 morado
         rotL.setOnClickListener(v -> rotateCurrent(-90));
         bottomBar.addView(rotL);
-        cropBtn = iconBtn(R.drawable.ic_crop, "Recortar");
+        cropBtn = tint(iconBtn(R.drawable.ic_crop, "Recortar"), 0xFFFF4FA3); // v42 rosa
         cropBtn.setOnClickListener(v -> openCrop());
         bottomBar.addView(cropBtn);
-        ImageButton rotR = iconBtn(R.drawable.ic_rotate_right, "Girar a la derecha");
+        ImageButton rotR = tint(iconBtn(R.drawable.ic_rotate_right, "Girar a la derecha"), 0xFF9B30FF); // v42 morado
         rotR.setOnClickListener(v -> rotateCurrent(90));
         bottomBar.addView(rotR);
         View spacer = new View(this);
         bottomBar.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
         saveRotBtn = barBtn("GUARDAR");
-        saveRotBtn.setTextColor(0xFF0FB5A3);
+        saveRotBtn.setTextColor(0xFF00E676); // v37 verde
         saveRotBtn.setTextSize(25);
         saveRotBtn.setVisibility(View.GONE);
         saveRotBtn.setOnClickListener(v -> saveRotation(null));
@@ -255,38 +314,99 @@ public class ViewerActivity extends Activity {
         show(n);
     }
 
-    // ---------- Transición tipo hoja (v8) ----------
-    /** La hoja sigue al dedo: desliza, gira en 3D (rotationY) y se sombrea. */
+    // ---------- v41: paginador real (como el video de Tadeo) ----------
+    // La foto actual y la vecina se ven lado a lado y se deslizan
+    // juntas siguiendo el dedo. Al soltar pasado el umbral o con fling
+    // el indice se confirma AL INSTANTE y el offset se rebasa
+    // (offset += dir*ancho) para que visualmente nada salte; la
+    // animacion de asentado lleva el offset a 0 y puede agarrarse a
+    // mitad de camino para seguir pasando paginas muy rapido.
+    private void layoutPages() {
+        int w = page.getWidth();
+        if (w == 0) return;
+        for (int i = 0; i < 3; i++) {
+            if (pageIndex[i] < 0) { pages[i].setTranslationX((i - 1) * w + pagerOffset); continue; }
+            pages[i].setTranslationX((pageIndex[i] - index) * w + pagerOffset);
+        }
+        if (playBtn != null) playBtn.setTranslationX(pagerOffset);
+    }
+
+    private void startDragPage() {
+        if (settleAnim != null) settleAnim.cancel();
+        settling = false;
+        dragStartOffset = pagerOffset;
+        dragBlockedByRotation = pendingRotation != 0;
+    }
+
     private void dragPage(float dx) {
-        if (pageAnimating || page.getWidth() == 0) return;
-        float w = page.getWidth();
-        float f = Math.max(-1f, Math.min(1f, dx / w));
-        page.setPivotX(dx < 0 ? 0f : w);
-        page.setPivotY(page.getHeight() / 2f);
-        page.setTranslationX(dx * 0.92f);
-        page.setRotationY(-f * 32f);
-        float sc = 1f - Math.abs(f) * 0.06f;
-        page.setScaleX(sc); page.setScaleY(sc);
-        pageShadow.setAlpha(Math.abs(f) * 0.38f);
+        int w = page.getWidth();
+        if (w == 0 || dragBlockedByRotation) return;
+        float off = dragStartOffset + dx;
+        off = Math.max(-w, Math.min(w, off));
+        // Resistencia en los extremos (primera/ultima foto).
+        if (index == 0 && off > 0) off *= 0.35f;
+        if (index == items.size() - 1 && off < 0) off *= 0.35f;
+        pagerOffset = off;
+        layoutPages();
     }
 
     private void endDragPage(float dx, float vx) {
-        if (pageAnimating) return;
-        float w = Math.max(1, page.getWidth());
+        int w = Math.max(1, page.getWidth());
+        if (dragBlockedByRotation) {
+            dragBlockedByRotation = false;
+            if (Math.abs(dx) > w * 0.08f) askSaveRotation(null);
+            animateOffsetTo(0f);
+            return;
+        }
         int dir = 0;
-        if (dx < -w * 0.20f || vx < -900f) dir = 1;
-        else if (dx > w * 0.20f || vx > 900f) dir = -1;
-        if (dir != 0 && index + dir >= 0 && index + dir < items.size()) animateTo(dir);
-        else settlePage();
+        if (pagerOffset < -w * 0.22f || (vx < -650f && pagerOffset < -w * 0.04f)) dir = 1;
+        else if (pagerOffset > w * 0.22f || (vx > 650f && pagerOffset > w * 0.04f)) dir = -1;
+        if (dir != 0 && index + dir >= 0 && index + dir < items.size()) {
+            pagerOffset += dir * w; // rebase: visualmente nada salta
+            show(index + dir, dir);
+        }
+        animateOffsetTo(0f);
     }
 
-    private void settlePage() {
-        page.animate().translationX(0f).rotationY(0f).scaleX(1f).scaleY(1f)
-                .setDuration(240).setInterpolator(new DecelerateInterpolator()).start();
-        pageShadow.animate().alpha(0f).setDuration(240).start();
+    private void cancelDragPage() {
+        // Pellizco a mitad del arrastre: la pagina regresa suave y el
+        // gesto queda para zoom, sin cambio de foto erroneo.
+        dragBlockedByRotation = false;
+        animateOffsetTo(0f);
     }
 
-    /** Cambia de foto/video volteando la hoja en la dirección del gesto. */
+    private void animateOffsetTo(float target) {
+        if (settleAnim != null) settleAnim.cancel();
+        final float from = pagerOffset;
+        float dist = Math.abs(target - from);
+        if (dist < 1f) {
+            pagerOffset = target; settling = false; layoutPages();
+            scheduleFullLoad();
+            return;
+        }
+        settling = true;
+        settleAnim = android.animation.ValueAnimator.ofFloat(from, target);
+        settleAnim.setDuration((long) Math.max(120, Math.min(240,
+                240 * dist / Math.max(1, page.getWidth()))));
+        settleAnim.setInterpolator(new DecelerateInterpolator());
+        settleAnim.addUpdateListener(a -> {
+            pagerOffset = (float) a.getAnimatedValue();
+            layoutPages();
+        });
+        settleAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) {
+                settling = false;
+                scheduleFullLoad(); // calidad original al asentarse
+                handler.removeCallbacks(preloadTask);
+                handler.postDelayed(preloadTask, 120);
+            }
+        });
+        settleAnim.start();
+    }
+
+    private void settlePage() { animateOffsetTo(0f); }
+
+    /** Cambia de foto con el paginador (presentacion / swipe programado). */
     private void animateTo(int dir) {
         if (pendingRotation != 0) {
             askSaveRotation(() -> animateTo(dir));
@@ -294,37 +414,137 @@ public class ViewerActivity extends Activity {
         }
         int n = index + dir;
         if (n < 0 || n >= items.size()) {
-            if (slideshow) n = 0; else { settlePage(); return; }
+            if (slideshow) {
+                show(0, 0);
+                pagerOffset = page.getWidth();
+                layoutPages();
+                animateOffsetTo(0f);
+            } else settlePage();
+            return;
         }
-        if (pageAnimating) return;
-        pageAnimating = true;
-        final int target = n;
-        float w = Math.max(1, page.getWidth());
-        page.setPivotX(dir > 0 ? 0f : w);
-        page.setPivotY(page.getHeight() / 2f);
-        pageShadow.animate().alpha(0.42f).setDuration(200).start();
-        page.animate().translationX(-dir * w * 0.96f).rotationY(dir * 38f)
-                .scaleX(0.94f).scaleY(0.94f)
-                .setDuration(210).setInterpolator(new DecelerateInterpolator())
-                .withEndAction(() -> {
-                    show(target);
-                    // La hoja nueva entra desde el lado contrario girando.
-                    page.setPivotX(dir > 0 ? w : 0f);
-                    page.setTranslationX(dir * w * 0.96f);
-                    page.setRotationY(-dir * 38f);
-                    page.setScaleX(0.94f); page.setScaleY(0.94f);
-                    pageShadow.setAlpha(0.42f);
-                    pageShadow.animate().alpha(0f).setDuration(260).start();
-                    page.animate().translationX(0f).rotationY(0f)
-                            .scaleX(1f).scaleY(1f)
-                            .setDuration(270).setInterpolator(new DecelerateInterpolator())
-                            .withEndAction(() -> pageAnimating = false)
-                            .start();
-                }).start();
+        if (settleAnim != null) settleAnim.cancel();
+        settling = false;
+        pagerOffset += dir * Math.max(1, page.getWidth());
+        show(n, dir);
+        animateOffsetTo(0f);
     }
 
-    private void show(int i) {
+    /** Rota las 3 paginas al confirmar un cambio de un paso y rebinda
+     *  solo la pagina lejana reciclada con el nuevo vecino. */
+    private void rotatePages(int dir) {
+        if (dir > 0) {
+            ZoomImageView recycled = pages[0];
+            pages[0] = pages[1]; pages[1] = pages[2]; pages[2] = recycled;
+            pageIndex[0] = pageIndex[1]; pageIndex[1] = pageIndex[2];
+            bindNeighbor(2, index + 1);
+        } else if (dir < 0) {
+            ZoomImageView recycled = pages[2];
+            pages[2] = pages[1]; pages[1] = pages[0]; pages[0] = recycled;
+            pageIndex[2] = pageIndex[1]; pageIndex[1] = pageIndex[0];
+            bindNeighbor(0, index - 1);
+        }
+        image = pages[1];
+        pageIndex[1] = index;
+    }
+
+    private int assignedIndexOf(ZoomImageView v) {
+        for (int i = 0; i < 3; i++) if (pages[i] == v) return pageIndex[i];
+        return -1;
+    }
+
+    /** Deja lista una pagina vecina con su vista previa (1600px) para
+     *  que al deslizar se vea junto a la actual; la calidad original
+     *  se carga cuando esa pagina queda asentada como actual. */
+    private void bindNeighbor(int slot, int idx) {
+        ZoomImageView v = pages[slot];
+        pageIndex[slot] = idx;
+        v.clearTile();
+        v.reset();
+        if (idx < 0 || idx >= items.size()) {
+            v.setImageBitmap(null);
+            v.setVisibility(View.INVISIBLE);
+            return;
+        }
+        v.setVisibility(View.VISIBLE);
+        Media.Item it = items.get(idx);
+        v.setFullSize(it.width, it.height);
+        Bitmap cached = bmpCache.get(idx);
+        Bitmap preview = previewCache.get(idx);
+        if (cached != null) { v.setImageBitmap(cached); return; }
+        if (preview != null) { v.setImageBitmap(preview); return; }
+        if (it.video) { Media.thumb(v, it.uri, 900); return; }
+        v.setImageBitmap(null);
+        previewExec.execute(() -> {
+            if (Math.abs(idx - index) > 1) return; // ya paso de largo
+            Bitmap prev = decode(it.uri, 1600);
+            if (prev == null) return;
+            synchronized (previewCache) { previewCache.put(idx, prev); }
+            runOnUiThread(() -> {
+                if (assignedIndexOf(v) == idx && !fullLoaded.contains(idx)
+                        && bmpCache.get(idx) == null)
+                    v.setImageBitmapKeepZoom(prev);
+            });
+        });
+    }
+
+    /** v41: la foto a resolucion original se carga al asentarse la
+     *  pagina (offset 0, sin animacion), no durante el paso rapido,
+     *  para que deslizar muy rapido no compita con decodificaciones. */
+    private final Runnable fullTask = () -> {
+        if (pendingFullAt < 0) return;
+        if (settling || pagerOffset != 0f) {
+            handler.postDelayed(this.fullTask, 90);
+            return;
+        }
+        int at = pendingFullAt, gen = pendingFullGen;
+        Media.Item it = pendingFullItem;
+        pendingFullAt = -1;
+        if (it != null && at == index && !fullLoaded.contains(at))
+            loadFull(at, gen, it);
+    };
+
+    private void scheduleFullLoad() {
+        if (pendingFullAt < 0) return;
+        handler.removeCallbacks(fullTask);
+        handler.post(fullTask);
+    }
+
+    private void loadFull(int at, int gen, Media.Item it) {
+        fullExec.execute(() -> {
+            if (gen != showGen.get() && Math.abs(at - index) > 0) return;
+            Bitmap full = decodeFull(it.uri);
+            if (full != null) {
+                synchronized (bmpCache) {
+                    bmpCache.put(at, full);
+                    bmpCache.keySet().removeIf(k -> Math.abs(k - at) > 1);
+                }
+                if (!lastDecodeCapped) fullLoaded.add(at);
+                runOnUiThread(() -> {
+                    if (index == at && pendingRotation == 0) {
+                        currentBmp = full;
+                        image.setImageBitmapKeepZoom(full);
+                    }
+                });
+            }
+        });
+    }
+
+    private void show(int i) { show(i, 0); }
+
+    private void show(int i, int shiftDir) {
         index = i;
+        if (shiftDir != 0) {
+            rotatePages(shiftDir);
+        } else {
+            if (settleAnim != null) settleAnim.cancel();
+            settling = false;
+            pagerOffset = 0f;
+            image = pages[1];
+            pageIndex[1] = index;
+            bindNeighbor(0, index - 1);
+            bindNeighbor(2, index + 1);
+        }
+        layoutPages();
         pendingRotation = 0;
         videoViewRotation = 0f;
         page.setRotation(0f);
@@ -332,7 +552,7 @@ public class ViewerActivity extends Activity {
         Media.Item it = cur();
         if (cropBtn != null)
             cropBtn.setVisibility(it.video ? View.GONE : View.VISIBLE);
-        caption.setText((index + 1) + " / " + items.size() + "  ·  " + (it.name == null ? "" : it.name));
+        caption.setText((index + 1) + " / " + items.size() + "\n" + (it.name == null ? "" : it.name)); // v40 dos lineas
         updateFavBtn();
         image.setVisibility(View.VISIBLE);
         if (it.video) {
@@ -342,42 +562,123 @@ public class ViewerActivity extends Activity {
             Media.thumb(image, it.uri, 900);
         } else {
             playBtn.setVisibility(View.GONE);
-            Bitmap cached = bmpCache.get(index);
+            image.setFullSize(it.width, it.height);
+            Bitmap cached = bmpCache.get(index);       // resolucion original
+            Bitmap preview = previewCache.get(index);  // vista previa 1600px
             if (cached != null) { currentBmp = cached; image.setImageBitmap(cached); }
-            else {
-                // No borrar la hoja actual mientras decodifica la nueva.
-                final int at = index;
-                new Thread(() -> {
-                    Bitmap bmp = decode(it.uri, 2048);
-                    if (bmp != null) bmpCache.put(at, bmp);
-                    runOnUiThread(() -> {
-                        if (index == at && bmp != null) {
-                            currentBmp = bmp;
-                            image.setImageBitmap(bmp);
+            else if (preview != null) { currentBmp = preview; image.setImageBitmap(preview); }
+            else if (image.getDrawable() instanceof android.graphics.drawable.BitmapDrawable
+                    && ((android.graphics.drawable.BitmapDrawable) image.getDrawable())
+                            .getBitmap() != null) {
+                // La pagina reciclada ya traia su vista previa: se queda.
+                currentBmp = ((android.graphics.drawable.BitmapDrawable)
+                        image.getDrawable()).getBitmap();
+                image.reset();
+            } else currentBmp = null;
+            final int at = index;
+            final int gen = showGen.incrementAndGet();
+            if (!fullLoaded.contains(at)) {
+                // Vista previa inmediata si no hay nada que mostrar; la
+                // completa va en paralelo pero SOLO al asentarse la
+                // pagina (v41), con prioridad a la foto actual y salto
+                // de tareas viejas por generacion (v37).
+                if (cached == null && preview == null && currentBmp == null) {
+                    previewExec.execute(() -> {
+                        Bitmap prev = decode(it.uri, 1600);
+                        if (prev != null) {
+                            synchronized (previewCache) { previewCache.put(at, prev); }
+                            runOnUiThread(() -> {
+                                if (index == at && gen == showGen.get()
+                                        && !fullLoaded.contains(at)) {
+                                    currentBmp = prev;
+                                    image.setImageBitmapKeepZoom(prev);
+                                }
+                            });
                         }
                     });
-                }).start();
+                }
+                pendingFullAt = at;
+                pendingFullGen = gen;
+                pendingFullItem = it;
+                scheduleFullLoad();
             }
         }
-        preloadNeighbors();
+        // v37: vecinos solo tras asentarse (250ms sin cambiar de
+        // pagina); durante el paso rapido no compiten con la actual.
+        handler.removeCallbacks(preloadTask);
+        handler.postDelayed(preloadTask, 250);
     }
 
-    /** Precarga foto anterior/siguiente para que la hoja no entre en blanco. */
+    /** Precarga la vista previa de vecinos para que el cambio no entre
+     *  en blanco. Solo previewCache: jamas toca bmpCache ni fullLoaded
+     *  (v35 limpiaba fullLoaded en cada precarga y sobrescribia la foto
+     *  completa con la vista previa borrosa). */
+    /** v37: region visible a resolucion ORIGINAL con
+     *  BitmapRegionDecoder (como la galeria nativa): aunque la foto
+     *  completa se muestreara por memoria (>36MP), al zoom la zona
+     *  visible se decodifica 1:1 y se dibuja encima. */
+    private void loadTile(float sc) {
+        Media.Item it = cur();
+        if (it.video || sc <= 1.2f) return;
+        android.graphics.Rect rect = image.visibleFullRect();
+        if (rect == null) return;
+        final int at = index;
+        previewExec.execute(() -> {
+            // Con rotacion EXIF las coords del region decoder (sin
+            // orientar) no coinciden: no superponer mosaico.
+            try (InputStream ex = getContentResolver().openInputStream(it.uri)) {
+                int o = new ExifInterface(ex).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                if (o == ExifInterface.ORIENTATION_ROTATE_90
+                        || o == ExifInterface.ORIENTATION_ROTATE_270) return;
+            } catch (Exception ignored) {}
+            try (InputStream in = getContentResolver().openInputStream(it.uri)) {
+                android.graphics.BitmapRegionDecoder dec =
+                        android.graphics.BitmapRegionDecoder.newInstance(in, false);
+                if (dec == null) return;
+                BitmapFactory.Options o = new BitmapFactory.Options();
+                o.inSampleSize = 1;
+                o.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                o.inScaled = false;
+                Bitmap tile = dec.decodeRegion(rect, o);
+                dec.recycle();
+                if (tile != null) {
+                    tile.setDensity(Bitmap.DENSITY_NONE);
+                    runOnUiThread(() -> {
+                        if (index == at) image.setTile(tile, rect);
+                    });
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private final Runnable preloadTask = this::preloadNeighbors;
+
     private void preloadNeighbors() {
-        for (int d : new int[]{-1, 1}) {
+        // Suelta vistas previas lejanas para no crecer sin limite.
+        synchronized (previewCache) {
+            previewCache.keySet().removeIf(k -> Math.abs(k - index) > 3);
+        }
+        for (int d : new int[]{-2, -1, 1, 2}) {
             final int at = index + d;
-            if (at < 0 || at >= items.size() || bmpCache.containsKey(at)) continue;
+            if (at < 0 || at >= items.size()) continue;
+            synchronized (previewCache) {
+                if (previewCache.containsKey(at) || bmpCache.containsKey(at)) continue;
+            }
             Media.Item nb = items.get(at);
             if (nb.video) continue;
-            new Thread(() -> {
-                Bitmap bmp = decode(nb.uri, 2048);
+            previewExec.execute(() -> {
+                Bitmap bmp = decode(nb.uri, 1600);
                 if (bmp != null) {
-                    synchronized (bmpCache) {
-                        if (bmpCache.size() > 5) bmpCache.clear();
-                        bmpCache.put(at, bmp);
-                    }
+                    synchronized (previewCache) { previewCache.put(at, bmp); }
+                    runOnUiThread(() -> {
+                        for (int i = 0; i < 3; i++)
+                            if (pageIndex[i] == at && i != 1
+                                    && bmpCache.get(at) == null)
+                                pages[i].setImageBitmapKeepZoom(bmp);
+                    });
                 }
-            }).start();
+            });
         }
     }
 
@@ -390,9 +691,14 @@ public class ViewerActivity extends Activity {
                 BitmapFactory.decodeStream(in, null, bounds);
             }
             int sample = 1;
-            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) sample *= 2;
+            while (bounds.outWidth / (sample * 2) >= maxDim / 2
+                    && bounds.outHeight / (sample * 2) >= maxDim / 2
+                    && (bounds.outWidth / sample > maxDim
+                        || bounds.outHeight / sample > maxDim)) sample *= 2;
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            opts.inScaled = false;
             Bitmap bmp;
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 bmp = BitmapFactory.decodeStream(in, null, opts);
@@ -412,6 +718,65 @@ public class ViewerActivity extends Activity {
                 bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
             }
             return bmp;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** v35: resolucion original (sin muestreo) hasta 8192px por lado y
+     *  ~36 MP en memoria; solo fotos enormes se muestrean lo minimo. */
+    private Bitmap decodeFull(Uri uri) {
+        lastDecodeCapped = false;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                BitmapFactory.decodeStream(in, null, bounds);
+            }
+            if (bounds.outWidth <= 0) { lastDecodeCapped = true; return decode(uri, 6144); }
+            int sample = 1;
+            while (bounds.outWidth / sample > 8192
+                    || bounds.outHeight / sample > 8192
+                    || (long) (bounds.outWidth / sample)
+                            * (bounds.outHeight / sample) > 36_000_000L) sample *= 2;
+            if (sample > 1) lastDecodeCapped = true;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            // v37: faltaba inScaled=false en la completa (la vista
+            // previa si lo tenia): con escala por densidad el bitmap
+            // podia quedar reducido segun el dpi del archivo.
+            opts.inScaled = false;
+            opts.inDensity = 0;
+            opts.inTargetDensity = 0;
+            Bitmap bmp;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                bmp = BitmapFactory.decodeStream(in, null, opts);
+            }
+            if (bmp == null) return null;
+            // Verificacion de dimensiones: lo decodificado debe ser el
+            // original (o el original/muestra si es enorme >36MP).
+            int expW = bounds.outWidth / sample, expH = bounds.outHeight / sample;
+            if (bmp.getWidth() < expW * 0.9 || bmp.getHeight() < expH * 0.9)
+                lastDecodeCapped = true;
+            bmp.setDensity(Bitmap.DENSITY_NONE);
+            int rot = 0;
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                int o = new ExifInterface(in).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+                if (o == ExifInterface.ORIENTATION_ROTATE_90) rot = 90;
+                else if (o == ExifInterface.ORIENTATION_ROTATE_180) rot = 180;
+                else if (o == ExifInterface.ORIENTATION_ROTATE_270) rot = 270;
+            } catch (Exception ignored) {}
+            if (rot != 0) {
+                Matrix m = new Matrix();
+                m.postRotate(rot);
+                bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+            }
+            return bmp;
+        } catch (OutOfMemoryError e) {
+            lastDecodeCapped = true;
+            return decode(uri, 6144);
         } catch (Exception e) {
             return null;
         }
@@ -452,10 +817,9 @@ public class ViewerActivity extends Activity {
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Eliminar", (d, w) -> {
                     try {
-                        PendingIntent pi = MediaStore.createDeleteRequest(
-                                getContentResolver(),
-                                java.util.Collections.singletonList(cur().uri));
-                        startIntentSenderForResult(pi.getIntentSender(), 42, null, 0, 0, 0);
+                        Compat.startDelete(this,
+                                java.util.Collections.singletonList(cur().uri), 42,
+                                res -> onActivityResult(42, res, null));
                     } catch (Exception e) {
                         Toast.makeText(this, "No se pudo borrar: " + e.getMessage(),
                                 Toast.LENGTH_LONG).show();
@@ -465,13 +829,14 @@ public class ViewerActivity extends Activity {
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (Compat.onActivityResult(this, req, res)) return; // Android 10
         if (EditOps.onActivityResult(this, req, res, data)) return;
         if (req == 88) { // v24: regreso del editor de recorte
             String msg = data != null ? data.getStringExtra("message") : null;
             if (msg != null)
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             if (res == RESULT_OK) {
-                bmpCache.clear();
+                bmpCache.clear(); previewCache.clear(); fullLoaded.clear();
                 Media.dataDirty = true;
                 show(index);
             }
@@ -480,7 +845,7 @@ public class ViewerActivity extends Activity {
         if (Ops.onActivityResult(this, req, res)) return;
         if (req == 42 && res == RESULT_OK) {
             Media.dataDirty = true;
-            bmpCache.clear();
+            bmpCache.clear(); previewCache.clear(); fullLoaded.clear();
             Toast.makeText(this, "Eliminado", Toast.LENGTH_SHORT).show();
             // v12: transición al eliminar: la hoja se encoge y desvanece
             // (~300 ms) y la siguiente entra deslizándose.
@@ -703,7 +1068,7 @@ public class ViewerActivity extends Activity {
                 .setNegativeButton("Descartar", (d, w) -> {
                     pendingRotation = 0;
                     saveRotBtn.setVisibility(View.GONE);
-                    bmpCache.remove(index);
+                    bmpCache.remove(index); fullLoaded.remove(index);
                     show(index);
                     if (after != null) after.run();
                 })
@@ -736,7 +1101,7 @@ public class ViewerActivity extends Activity {
                     if (ok) {
                         pendingRotation = 0;
                         saveRotBtn.setVisibility(View.GONE);
-                        bmpCache.clear();
+                        bmpCache.clear(); previewCache.clear(); fullLoaded.clear();
                         Media.dataDirty = true;
                         show(index);
                     }
@@ -788,6 +1153,7 @@ public class ViewerActivity extends Activity {
 
     private void openWith() {
         Media.Item it = cur();
+        if (it.video) { MainActivity.openVideo(this, items, index); return; } // v42
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(it.uri, it.mime != null ? it.mime : "*/*");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

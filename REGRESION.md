@@ -321,3 +321,74 @@ su prueba en dispositivo, salvo lo que él ya confirmó en mensajes previos.
 - [ ] Nuevo álbum: la carpeta Pictures/<nombre> aparece en el gestor de archivos aunque canceles el selector; con fotos y videos juntos en esa carpeta.
 - [ ] Borrar un álbum (presión larga y selección): elementos y carpeta eliminados por completo, incluidos gemelos Pictures/Movies/Download; si pide Autorizar todo, conceder y verificar en gestor y PC.
 - [ ] Cancelar la autorización de carpeta: queda pendiente en Ajustes → LIMPIEZA y desde ahí se puede completar.
+
+## v35 (2026-12-29) — para probar en teléfono
+- [ ] Foto grande: al abrir se ve rápido y enseguida nítida; zoom con pellizco y doble toque a detalle fino sin borrosidad (comparar con galería Xiaomi).
+- [ ] Doble toque acerca con transición suave y doble toque aleja igual, sin saltos.
+- [ ] Deslizar entre fotos rápido en ambas direcciones, sin esperar la hoja; vecinos ya precargados.
+- [ ] Detalles de video/archivo >1 GB muestra GB; foto muestra MB; Detalles de álbum grande muestra total en GB.
+- [ ] Rutas confirmadas: girar/recortar foto, borrar permanente, mover/copiar, cajón por gesto, preferidos/ocultos.
+
+## v36 (2026-12-29) — para probar en teléfono (repeticiones de v35)
+- [ ] Doble toque acerca con transición suave y doble toque aleja igual (repetición: en v35 no acercaba, el ACTION_DOWN cancelaba la animación).
+- [ ] Foto grande nítida al zoom tras deslizar ida y vuelta entre vecinos (repetición: en v35 la precarga sobrescribía la completa con la vista previa borrosa).
+- [ ] Cambio de foto deslizando rápido en ambas direcciones con deslizar+fundido, sin hoja 3D ni trabas.
+- [ ] Rutas confirmadas: pellizco/paneo, toque esconde barras, girar/recortar, borrar permanente, mover/copiar.
+
+## v37 (2026-12-29) — para probar en teléfono (repetición borroso)
+- [ ] Foto grande nítida al zoom (repetición): completa y vista previa en paralelo, hilo único con prioridad a la actual, inScaled=false en la completa, respaldo recortado ya no se marca como completa, y región visible a resolución original (BitmapRegionDecoder) al zoom >1.2x.
+- [ ] Pasar páginas muy rápido: nuevo deslizamiento cancela la animación y salta al destino acumulado, sin trabarse; vecinos solo tras asentarse.
+- [ ] Visor: título más grande, iconos de arriba amarillos, de abajo verdes, barras naranja 70% alpha.
+- [ ] Rutas confirmadas: doble toque zoom, pellizco/paneo, toque esconde barras, girar/recortar, borrar permanente, mover/copiar.
+
+## v38 (2026-12-29) — para probar en teléfono
+- [ ] Vistas previas de afuera nítidas: portadas de álbumes y cuadrícula de fotos a 2, 3 y 6 columnas sin borrosidad; pellizcar para cambiar columnas recarga al nuevo tamaño.
+- [ ] Cambio de foto básico: deslizar sigue al dedo y al soltar pasado el umbral cambia al instante, sin fundido, sin trabarse ni regresarse; deslizar muy rápido en ambas direcciones.
+- [ ] Rutas confirmadas: foto nítida al zoom dentro del visor, doble toque, pellizco/paneo, título grande e iconos amarillos/verdes con barras naranja, girar/recortar, borrar permanente, mover/copiar.
+
+## v39 (2026-12-29) — para probar en teléfono
+- [ ] Tocar un video en la cuadrícula: la pantalla gira 3D comprimiéndose a una franja sobre negro (~300 ms) y aparece el reproductor, como el video que mandó.
+- [ ] Tocar ▶ en el visor sobre un video: mismo giro 3D al abrir el reproductor.
+- [ ] Volver del reproductor (cuadrícula y visor): pantalla normal, sin giro ni negro residual; tocar otro video repite el giro.
+- [ ] Rutas confirmadas: vistas previas nítidas, cambio de foto básico inmediato, zoom nítido/doble toque, girar/recortar, borrar permanente, mover/copiar.
+
+## v40 (2026-12-29) — para probar en teléfono
+- [ ] Tocar un video en la cuadrícula y ▶ en el visor: la pantalla se desliza en horizontal a la izquierda (~220 ms) y aparece el reproductor; ya no el giro 3D de v39 que se veía trabado.
+- [ ] Volver del reproductor: pantalla normal, sin desplazamiento residual; repetir con otro video.
+- [ ] Vistas previas de afuera cargan rápido como antes de v38 (miniatura MediaStore 360px, aunque se vean borrosas); al entrar a la foto se ve en calidad original al zoom.
+- [ ] Visor: título en dos líneas «1 / 141» y debajo el nombre completo, sin contorno blanco solo ahí; la estrella ya no tapa la flecha de regreso.
+- [ ] Rutas confirmadas: cambio de foto básico inmediato, zoom nítido/doble toque, iconos amarillos/verdes con barras naranja, girar/recortar, borrar permanente, mover/copiar.
+
+## v41 (2026-12-29) — para probar en teléfono
+- [ ] Deslizar entre fotos: la actual y la vecina se ven lado a lado y se deslizan juntas siguiendo el dedo, como el video que mandó; soltar a mitad pasado el umbral completa el cambio, soltar corto regresa suave.
+- [ ] Pasar páginas MUY rápido en ambas direcciones, agarrando a mitad de la animación: sin trabarse, sin regresarse, sin saltar de dos en dos.
+- [ ] Acercar con pellizco y doble toque, panear con zoom hasta la orilla: nunca cambia de página con zoom; pellizcar a mitad de un arrastre cancela el cambio y acerca; soltar un dedo del pellizco no cambia de página ni salta el paneo.
+- [ ] Deslizar vertical a 1x no cambia de foto; toque esconde/muestra barras; primera y última foto con resistencia en la orilla.
+- [ ] Al asentarse la foto se ve en calidad original al zoom (vecinas en vista previa durante el paso).
+- [ ] Visor: flecha de regreso azul rey, papelera roja, demás iconos arriba amarillos y abajo verdes, barras naranja 70% alpha, título en dos líneas sin contorno blanco.
+- [ ] Rutas confirmadas: abrir video con deslizamiento horizontal y volver, girar/recortar, borrar permanente, mover/copiar, presentación.
+
+## v42 (2026-12-29) — para probar en teléfono
+- [ ] Abrir videos y fotos (también panorámicas) en vertical y horizontal: fondo NEGRO alrededor, nunca blanco.
+- [ ] Reproducir un video desde la cuadrícula y desde ▶ del visor con el Reproductor LG v38: al terminar sigue el SIGUIENTE video del álbum; adelantar más allá del final también salta al siguiente.
+- [ ] Visor: girar morado, recortar rosa, compartir verde oscuro, tres puntos azul, flecha azul rey, papelera roja.
+- [ ] Entrar y salir de fotos varias veces: los mosaicos del CENTRO responden al toque siempre; abrir/cerrar el cajón lateral y tocar el centro.
+- [ ] Rutas confirmadas: paginador lado a lado rápido, zoom/doble toque/paneo sin falsos gestos, calidad original, borrar permanente, mover/copiar.
+
+## v43 (2026-12-29) — para probar en teléfono
+- [ ] Dentro de un álbum: regreso verde, cámara roja, compartir naranja, papelera cian, tres puntos morado.
+- [ ] Principal: ☰ morado, cámara roja, ⋮ verde; menú ⋮ fondo rosa claro con letras rojas.
+- [ ] Ayuda: fondo rojo oscuro, texto blanco legible de arriba a abajo.
+- [ ] Video de un álbum GRANDE (y de nombre largo) reproduce; al terminar sigue el siguiente del álbum; ▶ en el visor igual.
+- [ ] Tocar video: transición giratoria y entra el reproductor; volver sin giro residual; repetir con otro.
+- [ ] Rutas confirmadas v42: fondo negro visor, paginador rápido, zoom sin falsos gestos, toques del centro, borrar permanente, mover/copiar.
+
+## v44 — compatibilidad Android 10+ (2026-12-29)
+- [ ] Android 13 y 16 (los de Tadeo): todo igual que la versión
+      confirmada; instala como actualización conservando ajustes.
+- [ ] Android 10-12 (sin dispositivo para probar): permiso de
+      almacenamiento, lista/álbumes, abrir, borrar permanente
+      (en 10 puede pedir consentimiento por elemento), retroceso
+      pantalla por pantalla, barras sin tapar controles.
+- [ ] Android 17+: sin garantía hasta que exista y se pruebe;
+      targetSdk 36.

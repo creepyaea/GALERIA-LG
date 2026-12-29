@@ -1,8 +1,87 @@
-# Galería (recreación estilo LG para Android 13–16)
+# Galería (recreación estilo LG para Android 10–16)
 
 Recreación desde cero, con código Java original, de la Galería LG de la era
-Android 5 (LG Leon), adaptada a **Android 16 (API 36)**, mínimo **Android 13
-(API 33)**. Paquete `com.creepyaea.lggallery`.
+Android 5 (LG Leon), adaptada a **Android 16 (API 36)**, mínimo **Android 10
+(API 29)**. Paquete `com.creepyaea.lggallery`.
+La **v41** pone el cambio de foto como el video que mandó Tadeo:
+paginador horizontal real de 3 páginas recicladas (anterior/actual/
+siguiente) donde la foto actual y la vecina se ven lado a lado y se
+deslizan juntas siguiendo el dedo; al soltar pasado el umbral o con
+fling el índice se confirma al instante y el offset se rebasa para
+que nada salte, y la animación de asentado (120–240 ms) se puede
+agarrar a mitad de camino para pasar páginas muy rápido sin trabarse
+ni regresarse. Causa raíz del trabado: el dx se medía en coordenadas
+locales de la página, que se mueven con ella al trasladarse y se
+cancelaban a sí mismas; ahora se mide en coordenadas crudas de
+pantalla (`getRawX`) con `VelocityTracker`. Gestos sin falsos
+detectados: fuera el `onFling` que duplicaba el cambio tras el
+arrastre, bloqueo de dirección (horizontal claro = página, vertical
+a 1x = nada), con zoom solo paneo (nunca página, aunque el pellizco
+regrese a 1x), pellizco a mitad del arrastre cancela la página y
+queda para zoom, el dedo restante tras pellizcar no cambia de página
+y el doble toque suprime página en ese toque. Las vecinas van en
+vista previa 1600px y la calidad original se carga al asentarse la
+página, no durante el paso rápido. Visor: flecha de regreso **azul
+rey** y papelera **roja**; demás iconos arriba amarillos y abajo
+verdes como v37.
+La **v39** agrega la transición al abrir videos del video que mandó
+Tadeo: giro 3D tipo página — la pantalla actual gira sobre su eje
+vertical (`rotationY` 0→90°, 300 ms acelerando) comprimiéndose hasta
+una franja fina sobre fondo negro y entonces aparece el reproductor
+(sin transición del sistema, para que no se encime otro efecto).
+Aplica al tocar un video en la cuadrícula y al tocar ▶ en el visor;
+al volver del reproductor la pantalla se restaura sin giro residual
+(`resetVideoFlip` en `onResume` de ambas actividades), y si no hay
+reproductor instalado el giro se revierte con el aviso de siempre.
+La **v38** corrige las vistas previas de afuera y simplifica el
+cambio de foto. (1) *Miniaturas nítidas*: se pedían fijas a 360px
+con la miniatura baja de MediaStore y se cacheaban sin tamaño, así
+que en celdas grandes se ampliaban borrosas. Ahora cada miniatura
+(portadas y cuadrícula) se decodifica del archivo original al doble
+del tamaño exacto de la celda, ARGB_8888, con caché por tamaño; al
+pellizcar y cambiar columnas el rebind recarga al nuevo tamaño.
+(2) *Cambio de foto básico*: sin transición ni fundido, la página
+solo sigue al dedo y al pasar el umbral o con fling el cambio es
+inmediato, sin trabarse ni regresarse.
+La **v37** ataca la borrosidad repetida y el paso rápido de páginas.
+Causas: la vista previa se decodificaba antes que la completa en el
+mismo hilo, cada cambio lanzaba hilos sin límite que competían (la
+actual llegaba tarde o el respaldo de 4096px por memoria se marcaba
+como completa) y a la completa le faltaba inScaled=false. Ahora
+completa y previa van en paralelo, la completa en hilo único con
+prioridad y salto de tareas viejas, el respaldo recortado no se marca
+completa, se verifican dimensiones, y al zoom >1.2x la región visible
+se decodifica 1:1 con BitmapRegionDecoder. Pasar páginas rápido
+cancela la animación y salta al destino acumulado; vecinos solo tras
+asentarse. Visor: título 30sp, iconos arriba amarillos, abajo verdes,
+barras naranja 70% alpha.
+La **v36** corrige tres repeticiones reportadas en v35. (1) *Doble
+toque*: no acercaba porque el ACTION_DOWN cancelaba la animación de
+zoom que el propio GestureDetector acababa de arrancar en ese mismo
+evento (onDoubleTap se dispara en el segundo ACTION_DOWN); ahora el
+cancel va antes de pasar el evento y el doble toque acerca/aleja con
+la transición suave de 280ms. (2) *Borrosidad*: la precarga de vecinos
+guardaba la vista previa de 1600px en el mismo caché que la foto
+completa y podía sobrescribirla ya cargada, dejándola borrosa para
+siempre, y además limpiaba fullLoaded en cada precarga. Ahora hay
+cachés separados (bmpCache solo resolución original ARGB_8888 sin
+muestreo ni escalado por densidad; previewCache solo vistas previas)
+y la vista previa nunca tapa a la completa. (3) *Transición*: fuera
+la hoja 3D que se trababa; cambio de foto con deslizar + fundido
+simple (~240ms total, sigue al dedo sin giro ni sombra).
+La **v35** mejora calidad y velocidad del visor a pedido de Tadeo.
+(1) *Calidad original al zoom*: antes la foto se decodificaba a
+2048px con muestreo potencia de 2 (4000px quedaban en 2000px) y se
+veía borrosa frente a la galería Xiaomi. Ahora se muestra una vista
+previa rápida (1600px) y enseguida la foto a resolución original
+(sin muestreo hasta 8192px por lado / ~36 MP, EXIF aplicado),
+reemplazándola sin perder zoom ni paneo. (2) *Transición de zoom*:
+doble toque acerca/aleja con animación suave de 280ms manteniendo
+fijo el punto tocado. (3) *Cambio de foto más rápido*: hoja
+115+150ms (antes 210+270), umbral de arrastre 12% y velocidad de
+fling menor, precarga de vecinos ±1 y ±2 en vista previa.
+(4) *Tamaño en MB y GB*: Detalles de elemento y de álbum (total)
+muestran B/KB/MB y GB desde 1 GB (antes todo en MB).
 La **v34** responde a la revisión pedida por Tadeo. (1) *Mini
 contorno amarillo brilloso* (`#FFF200`, ~0.025×) en nombre/conteo de
 álbum azul rey, en vez del rojo de v33. (2) *Auditoría de borrado*:
@@ -488,9 +567,89 @@ Android SDK (`platforms;android-36`, `build-tools;36.0.0`) en `../android-sdk`
 
 ```bash
 ./build.sh
-# genera Galeria.apk, GaleriaLG-Android16.apk y GaleriaLG-v32.apk (versión 32.0)
+# genera Galeria.apk, GaleriaLG-Android16.apk y GaleriaLG-v44.apk (versión 44.0)
 ```
 
 ## Instalar
-Copia el APK al teléfono (Android 13+) y ábrelo, o `adb install
+Copia el APK al teléfono (Android 10+) y ábrelo, o `adb install
 Galeria.apk`. Pedirá permiso para ver fotos y videos.
+
+## v40 (2026-12-29)
+- Transición al abrir videos HORIZONTAL: la pantalla se desliza a la
+  izquierda (~220 ms); fuera el giro 3D de v39 que se veía trabado.
+- Vistas previas rápidas como antes de v38: miniatura de MediaStore
+  (`loadThumbnail`, 360px) aunque afuera se vea borrosa; dentro del
+  visor la foto sigue a calidad original.
+- Título del visor en dos líneas («1 / 141» / nombre completo, tamaño
+  autoajustable) y sin contorno blanco solo en esa parte; la estrella
+  de favorito bajó para no tapar la flecha de regreso.
+
+## v41 (2026-12-29)
+- Paginador real de 3 páginas recicladas como el video de Tadeo:
+  actual y vecina lado a lado siguiendo el dedo, confirmación al
+  instante con rebase de offset, asentado agarrable a mitad de
+  camino para pasar páginas muy rápido sin trabarse ni regresarse.
+- Arrastre en coordenadas crudas de pantalla (antes locales: se
+  cancelaban al trasladarse la página, causa del trabado).
+- Sin movimientos erróneos: fuera onFling duplicado, bloqueo de
+  dirección, con zoom solo paneo, pellizco cancela la página,
+  doble toque no cambia de página.
+- Vecinas en vista previa; calidad original al asentarse.
+- Flecha de regreso azul rey, papelera roja; resto como v37.
+
+## v42 (2026-12-29)
+- Fondo del visor NEGRO siempre (videos y fotos, vertical y
+  horizontal): causa del blanco, `Media.thumbAttempt` ponía fondo
+  blanco a la vista y nunca lo quitaba; ahora transparente y las
+  páginas/ventana del visor en negro.
+- Abrir un video pasa TODOS los videos del álbum en orden + índice
+  (extras uris/titles/index y ClipData con permiso de lectura de
+  cada URI) para que el reproductor siga con el siguiente del álbum.
+- Colores del visor: girar MORADO, recortar ROSA, compartir VERDE
+  OSCURO, tres puntos AZUL (flecha azul rey y papelera roja de v41).
+- Toques del centro al volver del visor: limpieza en onResume de
+  cajón saliente sin terminar (hijos clicables), popup, pastilla/
+  burbuja de scroll rápido y gesto de la cuadrícula; re-enlace de
+  mosaicos visibles con listeners frescos.
+
+## v43 (2026-12-29)
+- Colores al entrar a un álbum (marcas del usuario): regreso VERDE,
+  cámara ROJA, compartir NARANJA, papelera CIAN, tres puntos MORADO.
+- Interfaz principal: menú ⋮ fondo ROSA CLARO (antes blanco), cámara
+  ROJA, tres puntos VERDE, tres líneas (☰) MORADO.
+- Ayuda: fondo ROJO OSCURO, texto blanco sin contorno.
+- Videos que no reproducían: la lista completa del álbum en el Intent
+  (URIs+títulos+ClipData) puede pasar el límite Binder en álbumes
+  grandes y morir sin abrir. Ahora ventana de máx. 200 videos
+  alrededor del tocado, títulos recortados a 80, y si el lanzamiento
+  aún falla, respaldo con solo el video tocado. Siguiente del álbum
+  se conserva dentro de la ventana.
+- Transición al tocar un video: GIRATORIA (giro 360° sobre el eje
+  vertical encogiendo a 0.15, ~420 ms) y aparece el reproductor;
+  al volver, pantalla normal sin giro/escala residual.
+
+## v44 (2026-12-29) — compatibilidad Android 10 en adelante
+Tadeo confirmó la v43 («ya quedaron las 2») y pidió compatibilidad
+desde Android 10 hasta Android 17 y futuros sin cambiar nada de la
+interfaz ni el funcionamiento. minSdk 33 -> 29 (Android 10),
+target/compileSdk 36 (Android 16), mismo paquete y clave: instala
+como actualización y conserva ajustes. Sin cambios visuales.
+
+| Android | Permiso de medios | Borrar/escribir ajenos | Retroceso |
+|---|---|---|---|
+| 10 (API 29) | READ/WRITE_EXTERNAL_STORAGE + legacy | delete directo + consentimiento por elemento (RecoverableSecurityException) o SAF | onBackPressed |
+| 11-12 (API 30-32) | READ_EXTERNAL_STORAGE | diálogo en lote createDelete/WriteRequest | onBackPressed |
+| 13 (API 33) | READ_MEDIA_IMAGES/VIDEO | diálogo en lote | predictivo |
+| 14-16 (API 34-36) | + acceso parcial VISUAL_USER_SELECTED | diálogo en lote | predictivo |
+| 17+ (futuro) | target 36; sin garantía hasta probarlo en ese sistema | idem | idem |
+
+- Auditoría de bytecode contra api-versions.xml del SDK: las únicas
+  referencias >API 29 son WEBP_LOSSY, StorageVolume.getDirectory,
+  createDelete/WriteRequest y overrideActivityTransition, todas
+  protegidas por versión en `Compat.java` (o ya lo estaban).
+- La limpieza de .trashed solo aplica en Android 11+ (la papelera
+  del sistema no existe en Android 10).
+- APK en el repo: `releases/Galeria-v44.apk.b64` (el conector de
+  GitHub solo sube texto; decodificar con `base64 -d` para obtener
+  el APK instalable). SHA-256 del APK en `releases/README.md`.
+- Android 10-12 sin probar en dispositivo (Tadeo prueba 13 y 16).

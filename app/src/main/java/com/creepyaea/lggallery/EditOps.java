@@ -100,7 +100,8 @@ public final class EditOps {
         if (mime.contains("png") || name.endsWith(".png"))
             return Bitmap.CompressFormat.PNG;
         if (mime.contains("webp") || name.endsWith(".webp"))
-            return Bitmap.CompressFormat.WEBP_LOSSY;
+            return Compat.atLeast(30) ? Bitmap.CompressFormat.WEBP_LOSSY
+                    : Bitmap.CompressFormat.WEBP; // WEBP_LOSSY es API 30+
         return Bitmap.CompressFormat.JPEG;
     }
 
@@ -135,11 +136,8 @@ public final class EditOps {
                 a.runOnUiThread(() -> {
                     Ops.hideProgress();
                     try {
-                        PendingIntent pi = MediaStore.createWriteRequest(
-                                a.getContentResolver(),
-                                Collections.singletonList(it.uri));
-                        a.startIntentSenderForResult(pi.getIntentSender(),
-                                REQ_WRITE_EDIT, null, 0, 0, 0);
+                        Compat.startWrite(a,
+                                Collections.singletonList(it.uri), REQ_WRITE_EDIT);
                     } catch (Exception e) {
                         // Sin consentimiento posible: vía SAF.
                         Ops.showProgress(a, "Guardando", 1);
@@ -165,6 +163,7 @@ public final class EditOps {
             afterWrite(a, it, bmp, bytes.length);
             return null;
         } catch (RecoverableSecurityException e) {
+            Compat.captureConsent(e); // Android 10
             return "CONSENT";
         } catch (SecurityException e) {
             return "CONSENT";

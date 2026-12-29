@@ -17,8 +17,6 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.DocumentsContract;
-import android.window.OnBackInvokedCallback;
-import android.window.OnBackInvokedDispatcher;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.provider.OpenableColumns;
@@ -104,7 +102,7 @@ public class MainActivity extends Activity {
     private TextView title;
     private View bottomBar;
     private PopupWindow popup;
-    private OnBackInvokedCallback backCallback;
+    private Object backCallback; // Compat: solo API 33+
     private int pendingAnim = 0; // 1 = avanzar (PowerPoint push), -1 = retroceder
     private int bottomInset = 0;
     private TextView fastThumb, fastBubble;
@@ -207,19 +205,17 @@ public class MainActivity extends Activity {
             prefs(this).edit().remove("deletePermanent").apply();
         // Predictive back (Android 13+): sin registrar este callback, el sistema
         // cierra la actividad sin llamar a onBackPressed (ese era el error de la v2).
-        backCallback = () -> { if (!handleBack()) finish(); };
-        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        backCallback = Compat.registerBack(this,
+                () -> { if (!handleBack()) finish(); });
         buildUi();
         if (hasPermission()) load();
-        else requestPermissions(new String[]{
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}, 1);
+        else requestFullMediaAccess();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resetVideoFlip(this); // v39
+        cleanupTouchOverlays(); // v42 toques del centro al volver
         if (Media.pendingSelectAction != null) {
             // Mover/Copiar pedido desde el visor: entrar a selección con el
             // elemento actual preseleccionado, en su álbum. v8: si la
@@ -256,30 +252,103 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    /** v42: al volver del visor/reproductor, ninguna vista transparente
+     *  puede quedar tapando los mosaicos del centro: cajon saliente que
+     *  no termino su animacion (hijos aun clicables), popup, pastilla/
+     *  burbuja de scroll rapido y estado de gesto de la cuadricula. */
+    private void cleanupTouchOverlays() {
+        if (popup != null) { try { popup.dismiss(); } catch (Exception ignored) {} popup = null; }
+        fastDragging = false;
+        if (fastThumb != null) {
+            fastThumb.removeCallbacks(hideFast);
+            fastThumb.animate().cancel();
+            fastThumb.setClickable(false); fastThumb.setVisibility(View.GONE);
+        }
+        if (fastBubble != null) {
+            fastBubble.animate().cancel();
+            fastBubble.setClickable(false); fastBubble.setVisibility(View.GONE);
+        }
+        if (rootFrame != null) {
+            for (int i = rootFrame.getChildCount() - 1; i >= 0; i--) {
+                View child = rootFrame.getChildAt(i);
+                if ("drawerClosing".equals(child.getTag())
+                        || (child != content && drawerOverlay == null
+                            && child instanceof FrameLayout
+                            && ((FrameLayout) child).getChildCount() == 2
+                            && child != bottomBar
+                            && rootFrame.indexOfChild(child) > 1)) {
+                    disableTouchRecursive(child);
+                    rootFrame.removeView(child);
+                }
+            }
+        }
+        edgeTracking = false; drawerDragging = false;
+        if (currentGrid != null) {
+            currentGrid.resetGestureState();
+            currentGrid.setPressed(false);
+            for (int i = 0; i < currentGrid.getChildCount(); i++) {
+                View c = currentGrid.getChildAt(i);
+                c.clearAnimation(); c.setPressed(false);
+                c.setAlpha(1f); c.setScaleX(1f); c.setScaleY(1f);
+            }
+            // Re-enlazar visibles: listeners de toque frescos en cada mosaico.
+            if (currentAdapter != null)
+                currentGrid.post(() -> {
+                    if (currentAdapter != null) currentAdapter.notifyDataSetChanged();
+                });
+        }
+    }
+
+    private static void disableTouchRecursive(View v) {
+        v.setClickable(false); v.setLongClickable(false);
+        v.setOnTouchListener((x, e) -> false);
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++)
+                disableTouchRecursive(g.getChildAt(i));
+        }
+    }
+
     private boolean hasPermission() {
+        if (!Compat.atLeast(33)) // Android 10-12
+            return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
         return checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
                 || checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
-                || checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED;
+                || (Compat.atLeast(34) && checkSelfPermission(
+                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+                        == PackageManager.PERMISSION_GRANTED);
     }
 
     /** Acceso COMPLETO a fotos y videos (no el parcial de Android 14+). */
     private boolean hasFullMediaAccess() {
+        if (!Compat.atLeast(33)) return hasPermission();
         return checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
                 && checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED;
     }
 
     /** Acceso parcial: el usuario eligió solo algunas fotos/videos. */
     private boolean hasPartialMediaAccess() {
-        return !hasFullMediaAccess()
+        return Compat.atLeast(34) && !hasFullMediaAccess()
                 && checkSelfPermission(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
                         == PackageManager.PERMISSION_GRANTED;
     }
 
     private void requestFullMediaAccess() {
-        requestPermissions(new String[]{
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}, 1);
+        if (!Compat.atLeast(33)) { // Android 10-12
+            requestPermissions(Compat.atLeast(30)
+                    ? new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}
+                    : new String[]{Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
+            return;
+        }
+        requestPermissions(Compat.atLeast(34)
+                ? new String[]{Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO,
+                        Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED}
+                : new String[]{Manifest.permission.READ_MEDIA_IMAGES,
+                        Manifest.permission.READ_MEDIA_VIDEO}, 1);
     }
 
     private void openAppSettings() {
@@ -329,9 +398,8 @@ public class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
         super.onRequestPermissionsResult(code, perms, res);
         if (hasPermission()) load();
-        else showEmpty("Sin permiso para ver tus fotos.\n\nToca aquí para intentarlo de nuevo.", () ->
-                requestPermissions(new String[]{Manifest.permission.READ_MEDIA_IMAGES,
-                        Manifest.permission.READ_MEDIA_VIDEO}, 1));
+        else showEmpty("Sin permiso para ver tus fotos.\n\nToca aquí para intentarlo de nuevo.",
+                this::requestFullMediaAccess);
     }
 
     private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
@@ -378,7 +446,7 @@ public class MainActivity extends Activity {
             bottomInset = in.getSystemWindowInsetBottom();
             col.setPadding(0, in.getSystemWindowInsetTop(), 0, bottomInset);
             col.setBackgroundColor(SLATE);
-            content.setBackgroundColor(mode == M_SETTINGS ? 0xFFD9A400 : Color.WHITE);
+            content.setBackgroundColor(mode == M_SETTINGS ? 0xFFD9A400 : mode == M_HELP ? 0xFF8B0000 : Color.WHITE); // v43 ayuda rojo oscuro
             if (bottomBar.getLayoutParams() instanceof FrameLayout.LayoutParams) {
                 FrameLayout.LayoutParams lp =
                         (FrameLayout.LayoutParams) bottomBar.getLayoutParams();
@@ -397,9 +465,11 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
     }
 
-    private ImageButton barIcon(int res, String desc) {
+    private ImageButton barIcon(int res, String desc) { return barIcon(res, desc, 0); }
+    private ImageButton barIcon(int res, String desc, int color) {
         ImageButton b = new ImageButton(this);
         b.setImageResource(res);
+        if (color != 0) b.setColorFilter(color); // v43 colores pedidos
         b.setContentDescription(desc);
         b.setBackgroundColor(Color.TRANSPARENT);
         b.setPadding(dp(10), dp(10), dp(10), dp(10));
@@ -474,32 +544,32 @@ public class MainActivity extends Activity {
         }
         if (mode == M_ALBUM) {
             // Interior de álbum: ← Nombre ....... cámara compartir papelera ⋮
-            ImageButton back = barIcon(R.drawable.ic_back, "Regresar");
+            ImageButton back = barIcon(R.drawable.ic_back, "Regresar", 0xFF00E676); // v43 verde
             back.setOnClickListener(v -> navigateTo(M_ALBUMS, false));
             topBar.addView(back);
             title = barTitle(albumName == null ? "Álbum" : albumName);
             topBar.addView(title, new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             topBar.addView(cameraBtn());
-            ImageButton share = barIcon(R.drawable.ic_share, "Compartir");
+            ImageButton share = barIcon(R.drawable.ic_share, "Compartir", 0xFFFF6D00); // v43 naranja
             share.setOnClickListener(v -> enterMediaSelection("COMPARTIR", null));
             topBar.addView(share);
-            ImageButton trash = barIcon(R.drawable.ic_trash, "Borrar");
+            ImageButton trash = barIcon(R.drawable.ic_trash, "Borrar", 0xFF00E5FF); // v43 cian
             trash.setOnClickListener(v -> enterMediaSelection("BORRAR", null));
             topBar.addView(trash);
-            ImageButton more = barIcon(R.drawable.ic_more, "Más opciones");
+            ImageButton more = barIcon(R.drawable.ic_more, "Más opciones", 0xFFAA00FF); // v43 morado
             more.setOnClickListener(this::showAlbumOverflow);
             topBar.addView(more);
             return;
         }
-        ImageButton burger = barIcon(R.drawable.ic_menu, "Menú");
+        ImageButton burger = barIcon(R.drawable.ic_menu, "Menú", 0xFFAA00FF); // v43 morado
         burger.setOnClickListener(v -> openDrawer());
         topBar.addView(burger);
         title = barTitle("Álbumes");
         topBar.addView(title, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         topBar.addView(cameraBtn());
-        ImageButton more = barIcon(R.drawable.ic_more, "Más opciones");
+        ImageButton more = barIcon(R.drawable.ic_more, "Más opciones", 0xFF00E676); // v43 verde
         more.setOnClickListener(this::showOverflow);
         topBar.addView(more);
     }
@@ -516,7 +586,7 @@ public class MainActivity extends Activity {
     }
 
     private ImageButton cameraBtn() {
-        ImageButton cam = barIcon(R.drawable.ic_camera, "Cámara");
+        ImageButton cam = barIcon(R.drawable.ic_camera, "Cámara", 0xFFFF1744); // v43 roja
         cam.setOnClickListener(v -> {
             try { startActivity(new Intent(MediaStore.ACTION_IMAGE_CAPTURE)); }
             catch (Exception e) { Toast.makeText(this, "No hay cámara disponible", Toast.LENGTH_SHORT).show(); }
@@ -1034,7 +1104,7 @@ public class MainActivity extends Activity {
         rebuildTopBar();
         refreshBottomBar();
         content.removeAllViews();
-        content.setBackgroundColor(mode == M_SETTINGS ? 0xFFD9A400 : Color.WHITE);
+        content.setBackgroundColor(mode == M_SETTINGS ? 0xFFD9A400 : mode == M_HELP ? 0xFF8B0000 : Color.WHITE); // v43 ayuda rojo oscuro
         switch (mode) {
             case M_ALBUMS: title.setText("PREFERIDO".equals(albumAction) ? "Álbumes preferidos" : unhideMode ? "Álbumes ocultos" : selectMode ? "Seleccionar álbumes" : "Álbumes"); showAlbums(); break;
             case M_VIDEOS: title.setText("Videos"); showGrid(filter(it -> it.video), "No hay videos."); break;
@@ -1055,6 +1125,7 @@ public class MainActivity extends Activity {
             case M_HELP: title.setText("Ayuda"); showHelp(); break;
         }
         Fonts.apply(content); Fonts.apply(topBar); Fonts.apply(bottomBar);
+        if (mode == M_HELP) Fonts.applyColor(content, Color.WHITE); // v43 legible sobre rojo oscuro
         if (pendingAnim != 0) {
             int anim = pendingAnim > 0 ? R.anim.ppt_push_in : R.anim.ppt_pop_in;
             pendingAnim = 0;
@@ -1128,7 +1199,7 @@ public class MainActivity extends Activity {
             // v12: precargar SOLO portadas (caché fijada). Antes 12 fotos
             // por álbum inundaban la cola y al bajar/subir las portadas
             // visibles esperaban detrás de cientos de precargas.
-            for (Media.Album a : albums) Media.preloadCover(this, a.cover);
+            for (Media.Album a : albums) Media.preloadCover(this, a.cover, (screenW() / albumColumns()) * 2); // v38: doble de la celda
         }
         attachFastScroller(grid, albums.size() + 1,
                 pos -> albums.get(Math.max(0,
@@ -1350,7 +1421,7 @@ public class MainActivity extends Activity {
     private void bindAlbumTile(FrameLayout f, Media.Album a, int cell) {
         AlbumHolder h = (AlbumHolder) f.getTag();
         f.setAlpha(1f); f.setScaleX(1f); f.setScaleY(1f);
-        if (a.cover != null) Media.thumbCover(h.iv, a.cover.uri, a.cover.video);
+        if (a.cover != null) Media.thumbCover(h.iv, a.cover.uri, a.cover.video, cell * 2); // v38
         else h.iv.setImageBitmap(null);
         h.label.setText(a.count + "\n" + a.name);
         h.label.setTextSize(albumColumns() >= 5 ? 18 : 25); // v31: letra un poco más grande
@@ -1402,7 +1473,7 @@ public class MainActivity extends Activity {
             else selectedAlbums.add(a.id);
             refreshSelectionUi();
         } else {
-            Media.preload(this, a.items, 360, 18, 1);
+            Media.preload(this, a.items, (screenW() / mediaColumns()) * 2, 18, 1); // v38
             albumId = a.id; albumName = a.name;
             navigateTo(M_ALBUM, true);
         }
@@ -1420,7 +1491,7 @@ public class MainActivity extends Activity {
         // v17: como la v12 (toque de la cuadrícula, sin anti-doble-toque).
         Media.Item it = items.get(pos);
         if (mediaAction == null) {
-            if (it.video) openVideo(it);
+            if (it.video) openVideo(this, items, pos); // v42 lista del album
             else openViewer(items, pos);
         } else {
             String k = it.uri.toString();
@@ -1469,7 +1540,7 @@ public class MainActivity extends Activity {
         });
         attachPinch(grid, false);
         content.addView(grid, match());
-        Media.preload(this, items, 360, 18, 1); // primeras filas ya en caché
+        Media.preload(this, items, (screenW() / mediaColumns()) * 2, 18, 1); // v38: doble de la celda
         nearEndAction = () -> {
             if (shown.size() < items.size()) {
                 int from = shown.size();
@@ -1701,19 +1772,135 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Reproducir video con otra app: Android pregunta cuál usar / cuál dejar por defecto. */
+    private static boolean videoFlipRunning;
+
+    /** v39: al volver del reproductor, pantalla normal (sin giro residual). */
+    static void resetVideoFlip(Activity act) {
+        if (act.getWindow() != null) {
+            View decor = act.getWindow().getDecorView();
+            decor.animate().cancel();
+            decor.setRotationY(0f);
+            decor.setTranslationX(0f);
+            decor.setScaleX(1f); decor.setScaleY(1f);
+            decor.setAlpha(1f);
+        }
+        videoFlipRunning = false;
+    }
+
+    /**
+     * Reproducir video con otra app: Android pregunta cuál usar / cuál dejar
+     * por defecto. v40: transición HORIZONTAL (el giro 3D de v39 se veía
+     * trabado): la pantalla actual se desliza a la izquierda saliendo por
+     * la orilla (~220 ms) y entonces aparece el reproductor. Aplica desde
+     * la cuadrícula y desde el visor (▶).
+     */
     public static void openVideo(Activity act, Media.Item it) {
+        java.util.List<Media.Item> one = new ArrayList<>(); one.add(it);
+        openVideo(act, one, 0);
+    }
+
+    /** v42: pasa los videos del album + indice, siguiente automatico.
+     *  v43: ventana max 200 alrededor del tocado: la lista completa de
+     *  un album grande (URIs+titulos+ClipData) puede pasar el limite
+     *  Binder (~1MB) y el Intent muere sin reproducir nada. Titulos
+     *  recortados a 80. Si aun falla, respaldo con solo ese video. */
+    public static void openVideo(Activity act, List<Media.Item> album, int pos) {
+        if (videoFlipRunning) return;
+        Media.Item it = album.get(pos);
+        java.util.List<Media.Item> vids = new ArrayList<>();
+        int cur = 0;
+        for (Media.Item x : album) {
+            if (!x.video) continue;
+            if (x == it) cur = vids.size();
+            vids.add(x);
+        }
+        if (vids.isEmpty()) { vids.add(it); cur = 0; }
+        final int MAX = 200;
+        int from = Math.max(0, Math.min(cur - MAX / 2, vids.size() - MAX));
+        int to = Math.min(vids.size(), from + MAX);
+        ArrayList<String> uris = new ArrayList<>(), titles = new ArrayList<>();
+        android.content.ClipData clip = null;
+        for (int k = from; k < to; k++) {
+            Media.Item x = vids.get(k);
+            uris.add(x.uri.toString());
+            String n = x.name == null ? "Video" : x.name;
+            int dot = n.lastIndexOf('.');
+            if (dot > 0) n = n.substring(0, dot);
+            if (n.length() > 80) n = n.substring(0, 80);
+            titles.add(n);
+            if (clip == null) clip = android.content.ClipData.newUri(
+                    act.getContentResolver(), "videos", x.uri);
+            else clip.addItem(new android.content.ClipData.Item(x.uri));
+        }
         Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(it.uri, it.mime != null ? it.mime : "video/*");
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        i.putStringArrayListExtra("uris", uris);
+        i.putStringArrayListExtra("titles", titles);
+        i.putExtra("index", cur - from);
+        if (clip != null) i.setClipData(clip);
+        View decor = act.getWindow() != null ? act.getWindow().getDecorView() : null;
+        if (decor == null || decor.getWidth() == 0) { launchVideo(act, i, null, it); return; }
+        videoFlipRunning = true;
+        act.getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(Color.BLACK));
+        decor.setBackgroundColor(Color.BLACK);
+        decor.setTranslationX(0f);
+        decor.setRotationY(0f);
+        decor.setPivotX(decor.getWidth() / 2f);
+        decor.setPivotY(decor.getHeight() / 2f);
+        // v43: transicion GIRATORIA (giro completo sobre el eje vertical
+        // encogiendo, como remolino) y aparece el reproductor.
+        decor.animate().rotationY(360f).scaleX(0.15f).scaleY(0.15f).alpha(0.25f)
+                .setDuration(420)
+                .setInterpolator(new android.view.animation.AccelerateDecelerateInterpolator())
+                .withEndAction(() -> {
+                    launchVideo(act, i, decor, it);
+                    decor.postDelayed(() -> {
+                        decor.setRotationY(0f); decor.setScaleX(1f);
+                        decor.setScaleY(1f); decor.setAlpha(1f);
+                        videoFlipRunning = false;
+                    }, 700);
+                }).start();
+    }
+
+    private static void launchVideo(Activity act, Intent i, View decor, Media.Item single) {
         try {
             act.startActivity(i); // sin chooser: el sistema muestra "Abrir con / Siempre"
+            // Sin transición del sistema: el deslizamiento ya hizo el efecto.
+            if (Build.VERSION.SDK_INT >= 34) {
+                act.overrideActivityTransition(Activity.OVERRIDE_TRANSITION_OPEN, 0, 0);
+            } else {
+                act.overridePendingTransition(0, 0);
+            }
         } catch (ActivityNotFoundException e) {
+            if (decor != null) {
+                decor.animate().rotationY(0f).scaleX(1f).scaleY(1f).alpha(1f)
+                        .setDuration(180)
+                        .withEndAction(() -> videoFlipRunning = false).start();
+            } else videoFlipRunning = false;
             Toast.makeText(act, "No hay ninguna app reproductora de video instalada",
                     Toast.LENGTH_LONG).show();
+        } catch (RuntimeException e) {
+            // v43: p.ej. TransactionTooLarge con album enorme: respaldo
+            // con SOLO el video tocado, que siempre cabe y reproduce.
+            try {
+                Intent one = new Intent(Intent.ACTION_VIEW);
+                one.setDataAndType(single.uri,
+                        single.mime != null ? single.mime : "video/*");
+                one.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                act.startActivity(one);
+            } catch (Exception e2) {
+                Toast.makeText(act, "No se pudo abrir el video",
+                        Toast.LENGTH_LONG).show();
+            }
+            if (decor != null) decor.postDelayed(() -> {
+                decor.setRotationY(0f); decor.setScaleX(1f);
+                decor.setScaleY(1f); decor.setAlpha(1f);
+                videoFlipRunning = false;
+            }, 500); else videoFlipRunning = false;
         }
     }
-    private void openVideo(Media.Item it) { openVideo(this, it); }
 
     private static class PhotoHolder {
         ImageView iv; TextView videoBadge, lock, check;
@@ -1759,7 +1946,7 @@ public class MainActivity extends Activity {
     }
 
     private void bindPhotoTile(FrameLayout f, Media.Item it,
-                               List<Media.Item> fullItems, int pos) {
+                               List<Media.Item> fullItems, int pos, int cell) {
         // v18: igual que el mosaico de álbum (que sí funciona), el de
         // foto atiende su toque directamente y ningún hijo roba el
         // toque/foco: el primer mosaico de la cuadrícula también
@@ -1784,7 +1971,7 @@ public class MainActivity extends Activity {
             return true;
         });
         f.setAlpha(1f); f.setScaleX(1f); f.setScaleY(1f);
-        Media.thumb(h.iv, it.uri, 360, it.video);
+        Media.thumb(h.iv, it.uri, cell * 2, it.video); // v38: doble de la celda
         if (it.video) {
             h.videoBadge.setText(showDuration() ? "▶ " + Media.fmtDuration(it.duration) : "▶");
             h.videoBadge.setVisibility(View.VISIBLE);
@@ -1817,7 +2004,7 @@ public class MainActivity extends Activity {
             } else {
                 f = buildPhotoTile();
             }
-            bindPhotoTile(f, items.get(pos - 1), fullItems, pos - 1);
+            bindPhotoTile(f, items.get(pos - 1), fullItems, pos - 1, cell);
             f.setLayoutParams(new GridView.LayoutParams(cell, cell));
             return f;
         }
@@ -1986,9 +2173,12 @@ public class MainActivity extends Activity {
         // v18: el cajón saliente cubre el lado izquierdo (primer
         // mosaico) durante su animación: que no capture toques desde
         // el primer instante del cierre.
-        overlay.setClickable(false);
-        dim.setClickable(false);
-        panel.setClickable(false);
+        overlay.setTag("drawerClosing"); // v42
+        disableTouchRecursive(overlay); // v42: hijos tambien, no solo el marco
+        overlay.postDelayed(() -> { // v42: aunque la animacion no termine
+            if (overlay.getParent() instanceof ViewGroup)
+                ((ViewGroup) overlay.getParent()).removeView(overlay);
+        }, 400);
         dim.animate().alpha(0f).setDuration(260).start();
         panel.animate().translationX(-(screenW() * 0.85f)).setDuration(300)
                 .setInterpolator(new android.view.animation.AccelerateInterpolator())
@@ -2073,7 +2263,7 @@ public class MainActivity extends Activity {
         entries.add(new String[]{"Ayuda", "ayuda"});
         LinearLayout menu = new LinearLayout(this);
         menu.setOrientation(LinearLayout.VERTICAL);
-        menu.setBackgroundColor(Color.WHITE);
+        menu.setBackgroundColor(0xFFFFD6E8); // v43 rosa claro
         menu.setElevation(dp(8));
         for (int i = 0; i < entries.size(); i++) {
             TextView row = new OutlineTextView(this);
@@ -2580,9 +2770,8 @@ public class MainActivity extends Activity {
         List<Uri> uris = new ArrayList<>();
         for (Media.Item it : items) uris.add(it.uri);
         try {
-            PendingIntent pi = MediaStore.createDeleteRequest(
-                    getContentResolver(), uris);
-            startIntentSenderForResult(pi.getIntentSender(), 42, null, 0, 0, 0);
+            Compat.startDelete(this, uris, 42,
+                    res -> onActivityResult(42, res, null));
         } catch (Exception e) {
             restoreTiles();
             Toast.makeText(this, "No se pudo eliminar: " + e.getMessage(),
@@ -2636,6 +2825,9 @@ public class MainActivity extends Activity {
             String[] err = {null};
             Uri[] collections = {MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     MediaStore.Video.Media.EXTERNAL_CONTENT_URI};
+            // La papelera del sistema (IS_TRASHED) existe desde Android 11;
+            // en Android 10 no hay .trashed que limpiar.
+            if (!Compat.atLeast(30)) collections = new Uri[0];
             for (Uri collection : collections) {
                 try {
                     Bundle args = new Bundle();
@@ -2684,10 +2876,8 @@ public class MainActivity extends Activity {
                         .setNegativeButton("Cancelar", null)
                         .setPositiveButton("Eliminar", (d, w) -> {
                             try {
-                                PendingIntent pi = MediaStore.createDeleteRequest(
-                                        getContentResolver(), uris);
-                                startIntentSenderForResult(pi.getIntentSender(),
-                                        43, null, 0, 0, 0);
+                                Compat.startDelete(this, uris, 43,
+                                        res -> onActivityResult(43, res, null));
                             } catch (Exception e) {
                                 Toast.makeText(this, "No se pudo limpiar: "
                                         + e.getMessage(), Toast.LENGTH_LONG).show();
@@ -2950,8 +3140,10 @@ public class MainActivity extends Activity {
     // ---------- Ayuda ----------
     private void showHelp() {
         ScrollView scroll = new ScrollView(this);
-        TextView tv = new OutlineTextView(this);
-        tv.setTextColor(0xFF222222);
+        scroll.setBackgroundColor(0xFF8B0000); // v43 rojo oscuro
+        OutlineTextView tv = new OutlineTextView(this);
+        tv.setOutlineEnabled(false);
+        tv.setTextColor(Color.WHITE);
         tv.setTextSize(25);
         tv.setPadding(dp(20), dp(18), dp(20), dp(24));
         tv.setText("Cómo usar la Galería\n\n"
@@ -3034,6 +3226,7 @@ public class MainActivity extends Activity {
     // ---------- Resultados (eliminar, selector) ----------
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (Compat.onActivityResult(this, req, res)) return; // Android 10
         // v14: NO load() aquí. Si el usuario autorizó el permiso, Ops
         // reintenta mover/renombrar en segundo plano con el círculo
         // girando y avisa por su callback Done (que ya hace load() al

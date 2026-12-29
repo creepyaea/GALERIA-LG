@@ -28,14 +28,14 @@ fi
 "$BT/aapt2" compile --dir app/src/main/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/base.apk" -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
-  --java "$OUT/gen" -A app/src/main/assets --min-sdk-version 33 --target-sdk-version 36 \
-  --version-code 34 --version-name 34.0 "$OUT/res.zip"
+  --java "$OUT/gen" -A app/src/main/assets --min-sdk-version 29 --target-sdk-version 36 \
+  --version-code 44 --version-name 44.0 "$OUT/res.zip"
 
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 "$JAVA_HOME/bin/javac" --release 11 -encoding UTF-8 \
   -classpath "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt"
 
-"$BT/d8" --lib "$ANDROID_JAR" --min-api 33 --output "$OUT/dex" \
+"$BT/d8" --lib "$ANDROID_JAR" --min-api 29 --output "$OUT/dex" \
   $(find "$OUT/classes" -name '*.class')
 
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
@@ -52,5 +52,5 @@ fi
 "$BT/apksigner" verify --verbose Galeria.apk > "$OUT/verify.txt"; head -5 "$OUT/verify.txt"
 "$BT/aapt2" dump badging Galeria.apk > "$OUT/badging.txt"; head -8 "$OUT/badging.txt"
 cp Galeria.apk GaleriaLG-Android16.apk
-cp Galeria.apk GaleriaLG-v34.apk
-ls -lh Galeria.apk GaleriaLG-Android16.apk GaleriaLG-v34.apk
+cp Galeria.apk GaleriaLG-v44.apk
+ls -lh Galeria.apk GaleriaLG-Android16.apk GaleriaLG-v44.apk
